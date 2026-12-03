@@ -38,6 +38,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+import agent_platform
 import config as cfg
 import gui_libs
 import security
@@ -226,51 +227,10 @@ def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 def _require_session() -> None:
     """Refuse GUI control unless this process owns an interactive desktop.
 
-    SESSIONNAME is not always exported into the environment, so on Windows we
-    ask Windows directly: the current process must sit in the same session as
-    the console (the session that owns the visible desktop / explorer.exe).
-    Other platforms have no Win32 session to compare, so the gate only checks
-    that the GUI library can load and reach a display.
+    The backend decides what that means per platform: on Windows the process
+    must sit in the console session, on POSIX the display must be reachable.
     """
-    if os.name != "nt":
-        try:
-            gui_libs.pyautogui()
-        except RuntimeError as exc:
-            raise RuntimeError(
-                f"No interactive desktop available for GUI control: {exc}"
-            ) from exc
-        return
-
-    import ctypes
-    from ctypes import wintypes
-
-    k32 = ctypes.windll.kernel32
-    session_id = wintypes.DWORD()
-    if not k32.ProcessIdToSessionId(wintypes.DWORD(os.getpid()), ctypes.byref(session_id)):
-        raise RuntimeError("Could not determine the Windows session id for this process.")
-
-    try:
-        import win32ts  # type: ignore
-
-        console_session = win32ts.WTSGetActiveConsoleSessionId()
-    except Exception:
-        console_session = None
-
-    if console_session and console_session != session_id.value:
-        raise RuntimeError(
-            f"This MCP server runs in Windows session {session_id.value} but the active "
-            f"console session is {console_session}. GUI control needs the server to run "
-            f"inside the logged-in desktop session."
-        )
-
-    # Final proof: can we actually capture the screen?
-    try:
-        gui_libs.pyautogui().screenshot()
-    except Exception as exc:
-        raise RuntimeError(
-            f"No interactive desktop available for GUI control: {exc}. "
-            f"Start the server from a logged-in Windows session."
-        ) from exc
+    agent_platform.current().require_desktop()
 
 
 # --------------------------------------------------------------------------
@@ -353,45 +313,26 @@ def get_system_info() -> str:
     """Get OS, CPU, RAM, disk and session information about this PC."""
     import platform
 
-    class _MemStatus(ctypes.Structure):
-        _fields_ = [
-            ("dwLength", ctypes.c_ulong),
-            ("dwMemoryLoad", ctypes.c_ulong),
-            ("ullTotalPhys", ctypes.c_ulonglong),
-            ("ullAvailPhys", ctypes.c_ulonglong),
-            ("ullTotalPageFile", ctypes.c_ulonglong),
-            ("ullAvailPageFile", ctypes.c_ulonglong),
-            ("ullTotalVirtual", ctypes.c_ulonglong),
-            ("ullAvailVirtual", ctypes.c_ulonglong),
-            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-        ]
+    be = agent_platform.current()
+    mem = be.metrics()
+    if isinstance(mem, agent_platform.Unavailable):
+        return mem.message()
 
-    mem = _MemStatus()
-    mem.dwLength = ctypes.sizeof(_MemStatus)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
-
-    total_gb = mem.ullTotalPhys / 1024**3
-    free_gb = mem.ullAvailPhys / 1024**3
-
-    disk = shutil.disk_usage("C:\\")
-    try:
-        import psutil  # type: ignore
-
-        cpu_pct = psutil.cpu_percent(interval=0.2)
-        procs = len(psutil.pids())
-    except Exception:
-        cpu_pct = "n/a"
-        procs = "n/a"
+    roots = be.disk_roots()
+    disk_total, disk_free, _ = be.disk_usage(roots[0])
+    # Windows reports `disk_c:`; POSIX has one root and reports `disk:/`.
+    letter = Path(roots[0]).anchor.rstrip(":\\/").lower()
+    disk_label = f"disk_{letter}:" if letter else "disk:"
 
     return (
         f"hostname: {platform.node()}\n"
         f"os: {platform.platform()}\n"
         f"python: {sys.version.split()[0]}\n"
-        f"cpu_cores: {os.cpu_count()}  cpu_usage: {cpu_pct}\n"
-        f"ram: {total_gb:.1f} GB total / {free_gb:.1f} GB free ({mem.dwMemoryLoad}% used)\n"
-        f"disk_c: {disk.total / 1024**3:.1f} GB total / {disk.free / 1024**3:.1f} GB free\n"
-        f"user: {os.environ.get('USERNAME', '?')}  session: {os.environ.get('SESSIONNAME', 'none')}\n"
-        f"processes: {procs}\n"
+        f"cpu_cores: {os.cpu_count()}  cpu_usage: {mem.cpu_pct_display}\n"
+        f"ram: {mem.ram_total_gb:.1f} GB total / {mem.ram_free_gb:.1f} GB free ({mem.ram_used_pct}% used)\n"
+        f"{disk_label}: {disk_total:.1f} GB total / {disk_free:.1f} GB free\n"
+        f"user: {be.session_user()}  session: {be.session_name()}\n"
+        f"processes: {mem.process_count}\n"
         f"now: {datetime.now().isoformat(timespec='seconds')}"
     )
 
@@ -709,22 +650,10 @@ def move_path(source: str, destination: str, overwrite: bool = False) -> str:
 
 def _list_monitors() -> list[tuple[int, int, int, int]]:
     """Return list of (left, top, right, bottom) for all connected monitors."""
-    from ctypes import wintypes
-
-    monitors: list[tuple[int, int, int, int]] = []
-
-    class _RECT(ctypes.Structure):
-        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-    cb_type = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(_RECT), wintypes.LPARAM)
-
-    def _cb(_hmon, _hdc, lprect, _lparam):
-        r = lprect.contents
-        monitors.append((r.left, r.top, r.right, r.bottom))
-        return 1
-
-    ctypes.windll.user32.EnumDisplayMonitors(0, 0, cb_type(_cb), 0)
-    return monitors
+    mons = agent_platform.current().list_monitors()
+    if isinstance(mons, agent_platform.Unavailable):
+        return []
+    return [(m.left, m.top, m.right, m.bottom) for m in mons]
 
 
 def _draw_coord_grid(img, origin_x: int = 0, origin_y: int = 0, step: int = 200):
