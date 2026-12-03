@@ -222,6 +222,10 @@ class PlatformBackend(Protocol):
         """First window whose title contains `title_filter`, or None."""
         ...
 
+    def window_handle(self, win: Any) -> str:
+        """The handle text `list_windows` prints for a window."""
+        ...
+
     # -- clipboard ---------------------------------------------------------
 
     def clipboard_get(self) -> str | Unavailable:
@@ -278,6 +282,14 @@ class PlatformBackend(Protocol):
 
     def disk_usage(self, root: str) -> tuple[float, float, float]:
         """(total_gb, free_gb, used_pct) for a root."""
+        ...
+
+    def session_user(self) -> str:
+        """The logged-in user's name, as `get_system_info` reports it."""
+        ...
+
+    def session_name(self) -> str:
+        """The session identifier, as `get_system_info` reports it."""
         ...
 
     # -- power -------------------------------------------------------------

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -26,6 +25,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import agent_platform
 import config as cfg
 
 BASE = Path(__file__).resolve().parent
@@ -43,36 +43,15 @@ DEFAULT_PORT = 8767
 RESTART_DELAY = 5
 HEARTBEAT_INTERVAL = 30
 
-TAILSCALE_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
-CLOUDFLARED_EXE = r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
-
-# Windows creation flags.
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0)
 
 # Set from runtime.json at startup.
 PORT = DEFAULT_PORT
 
 
 def ignore_console_signals() -> None:
-    """Never die from a console control event.
-
-    The watchdog is launched through `cmd.exe /c ...`, so it shares a console
-    with that wrapper. When the wrapper is torn down (WMI cleanup, logoff,
-    a `taskkill /T` on the wrapper), Windows sends CTRL_C_EVENT to the whole
-    console group - which used to kill the watchdog while the MCP server
-    (created with CREATE_NO_WINDOW) survived. That left the agent running
-    completely unsupervised.
-    """
-    for name in ("SIGINT", "SIGBREAK", "SIGTERM"):
-        sig = getattr(signal, name, None)
-        if sig is None:
-            continue
-        try:
-            signal.signal(sig, signal.SIG_IGN)
-        except (OSError, ValueError):
-            pass
+    """Never die from a console control event or a closing terminal."""
+    agent_platform.current().ignore_console_signals()
 
 
 def log(msg: str) -> None:
@@ -133,7 +112,8 @@ def read_runtime() -> dict:
 def spawn_server(port: int) -> subprocess.Popen:
     # Prefer the project venv: it pins `mcp` to a known-good version, so a
     # system-wide pip upgrade cannot break this agent.
-    venv_python = BASE / ".venv" / "Scripts" / "python.exe"
+    be = agent_platform.current()
+    venv_python = Path(be.venv_python())
     python = str(venv_python) if venv_python.exists() else sys.executable
     out = open(LOGS / "server.out.log", "a", encoding="utf-8")
     err = open(LOGS / "server.err.log", "a", encoding="utf-8")
@@ -141,30 +121,31 @@ def spawn_server(port: int) -> subprocess.Popen:
     # The port is passed as argv because env vars are not inherited.
     # CREATE_NEW_PROCESS_GROUP + CREATE_NO_WINDOW detaches the child from any
     # console, so a console control event (CTRL_C / logoff) cannot reach it.
-    flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     return subprocess.Popen(
         [python, str(BASE / "server.py"), str(port)],
         cwd=str(BASE),
         stdout=out,
         stderr=err,
-        creationflags=flags,
+        creationflags=be.creation_flags(new_group=True),
+        start_new_session=os.name != "nt",
         close_fds=True,
     )
 
 
 def spawn_admin(port: int) -> subprocess.Popen:
-    venv_python = BASE / ".venv" / "Scripts" / "python.exe"
+    be = agent_platform.current()
+    venv_python = Path(be.venv_python())
     python = str(venv_python) if venv_python.exists() else sys.executable
     out = open(LOGS / "admin.out.log", "a", encoding="utf-8")
     err = open(LOGS / "admin.err.log", "a", encoding="utf-8")
     log(f"starting admin dashboard on 127.0.0.1:{port} (python: {python})")
-    flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     return subprocess.Popen(
         [python, str(BASE / "admin.py"), str(port)],
         cwd=str(BASE),
         stdout=out,
         stderr=err,
-        creationflags=flags,
+        creationflags=be.creation_flags(new_group=True),
+        start_new_session=os.name != "nt",
         close_fds=True,
     )
 
@@ -174,19 +155,23 @@ def spawn_tunnel(mode: str, target: str, port: int, expose: str = "public") -> s
     if mode == "none":
         return None
 
+    be = agent_platform.current()
+    tailscale_exe = be.find_binary("tailscale")
+    cloudflared_exe = be.find_binary("cloudflared")
+
     if mode == "tailscale":
-        if not Path(TAILSCALE_EXE).exists():
+        if not tailscale_exe:
             log("tailscale executable not found")
             return None
         sub = "serve" if expose == "private" else "funnel"
-        cmd = [TAILSCALE_EXE, sub, "--bg", str(target)]
+        cmd = [tailscale_exe, sub, "--bg", str(target)]
         log(f"configuring tailscale {sub} -> {target}")
     else:
-        if not Path(CLOUDFLARED_EXE).exists():
+        if not cloudflared_exe:
             log("cloudflared not found")
             return None
         cmd = [
-            CLOUDFLARED_EXE,
+            cloudflared_exe,
             "tunnel",
             "--no-autoupdate",
             "--url",
@@ -201,18 +186,21 @@ def spawn_tunnel(mode: str, target: str, port: int, expose: str = "public") -> s
         cwd=str(BASE),
         stdout=out,
         stderr=err,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        creationflags=be.creation_flags(),
+        start_new_session=os.name != "nt",
     )
 
 
 def tailscale_funnel_configured(expose: str = "public") -> bool:
     """True when the tailscaled daemon still holds the funnel/serve config."""
-    if not Path(TAILSCALE_EXE).exists():
+    be = agent_platform.current()
+    tailscale_exe = be.find_binary("tailscale")
+    if not tailscale_exe:
         return False
     sub = "serve" if expose == "private" else "funnel"
     try:
         raw = subprocess.run(
-            [TAILSCALE_EXE, sub, "status", "--json"],
+            [tailscale_exe, sub, "status", "--json"],
             capture_output=True,
             text=True,
             timeout=20,

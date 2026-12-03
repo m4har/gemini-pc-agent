@@ -10,9 +10,9 @@ import json
 import subprocess
 from typing import Any
 
-import gui_libs
 from mcp.types import ToolAnnotations
 
+import agent_platform
 import security
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -184,13 +184,13 @@ def register(mcp) -> None:
         if not match:
             return f"ERROR: UI element matching {name!r} not found in window {data.get('window', '?')!r}"
 
-        try:
-            pg = gui_libs.pyautogui()
-        except RuntimeError as exc:
-            return f"UNAVAILABLE: {exc}"
         cx, cy = int(match["cx"]), int(match["cy"])
-        pg.moveTo(cx, cy, duration=0.12)
-        pg.click(clicks=2 if double else 1, interval=0.08)
+        click = agent_platform.MouseClick(
+            button="left", clicks=2 if double else 1, double=bool(double), interval=0.08
+        )
+        result = agent_platform.current().mouse_click(cx, cy, click)
+        if isinstance(result, agent_platform.Unavailable):
+            return result.message()
         security.audit_log(
             "click_element",
             f"window={data.get('window', '')!r} type={match['type']} name={match['name']!r} at=({cx},{cy})",
