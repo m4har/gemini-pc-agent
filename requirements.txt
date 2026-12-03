@@ -1,14 +1,22 @@
-# Gemini PC Agent - dependencies
+# Gemini PC Agent - portable dependencies (macOS, Linux, Windows)
 #
 # IMPORTANT: install these into the project venv, not into the system Python:
 #
 #   python -m venv .venv
-#   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+#   .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-windows.txt   (Windows)
+#   .venv/bin/python -m pip install -r requirements.txt -r requirements-macos.txt               (macOS)
+#   .venv/bin/python -m pip install -r requirements.txt                                        (Linux)
 #
 # Reason: `mcp` 2.x renamed FastMCP -> MCPServer and broke the API this
 # server is written against. The system Python on this machine had `mcp`
 # upgraded to 2.3.0 by another tool, which killed the agent. The venv pins
 # the version so system-wide pip upgrades cannot affect it.
+#
+# Everything here installs on all three OSes. Windows-only and macOS-only
+# packages live in requirements-windows.txt / requirements-macos.txt so that
+# a POSIX machine never resolves a Windows wheel. `pyautogui` and
+# `pygetwindow` are Windows-only here because that is where they have a
+# working backend; the server imports them lazily and only GUI tools need them.
 
 mcp==1.30.0
 uvicorn==0.55.0
@@ -16,9 +24,7 @@ starlette==1.10.0
 sse-starlette==3.7.1
 PyJWT==2.15.1
 cryptography==50.0.2
-pyautogui==0.9.54
-PyGetWindow==0.0.9
 pyperclip==1.11.0
 pillow==13.0.0
 playwright==1.65.3
-pywin32==312
+psutil==7.2.2

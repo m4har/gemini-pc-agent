@@ -1,0 +1,12 @@
+# Gemini PC Agent - macOS-only dependencies.
+#
+# Install on top of requirements.txt:
+#
+#   .venv/bin/python -m pip install -r requirements.txt -r requirements-macos.txt
+#
+# pyobjc backs the Quartz/AppKit calls the macOS GUI backend uses. The server
+# boots without them; only the GUI tools that need Quartz require them.
+
+pyobjc-core
+pyobjc-framework-Quartz
+pyobjc-framework-ApplicationServices

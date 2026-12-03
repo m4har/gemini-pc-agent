@@ -5,8 +5,7 @@ from __future__ import annotations
 import time
 from typing import Literal
 
-import pyautogui
-import pygetwindow as gw
+import gui_libs
 from mcp.types import ToolAnnotations
 
 import security
@@ -17,7 +16,7 @@ RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=Fa
 
 def _find_window(title_filter: str):
     needle = title_filter.lower().strip()
-    for win in gw.getAllWindows():
+    for win in gui_libs.pygetwindow().getAllWindows():
         if win.title and needle in win.title.lower():
             return win
     return None
@@ -30,7 +29,10 @@ def register(mcp) -> None:
         timeout = max(1, min(int(timeout), 120))
         deadline = time.time() + timeout
         while time.time() < deadline:
-            win = _find_window(title_filter)
+            try:
+                win = _find_window(title_filter)
+            except RuntimeError as exc:
+                return f"UNAVAILABLE: {exc}"
             if win is not None:
                 return f"OK: window appeared: {win.title!r} (pos={win.left},{win.top} size={win.width}x{win.height})"
             time.sleep(0.4)
@@ -52,7 +54,10 @@ def register(mcp) -> None:
         height: int | None = None,
     ) -> str:
         """Move and/or resize a top-level window matching `title_filter`."""
-        win = _find_window(title_filter)
+        try:
+            win = _find_window(title_filter)
+        except RuntimeError as exc:
+            return f"UNAVAILABLE: {exc}"
         if not win:
             return f"ERROR: no window matching {title_filter!r}"
         try:
@@ -73,11 +78,14 @@ def register(mcp) -> None:
         state: Literal["minimize", "maximize", "restore", "snap_left", "snap_right"],
     ) -> str:
         """Change a window's state: minimize, maximize, restore, snap_left, or snap_right."""
-        win = _find_window(title_filter)
+        try:
+            win = _find_window(title_filter)
+        except RuntimeError as exc:
+            return f"UNAVAILABLE: {exc}"
         if not win:
             return f"ERROR: no window matching {title_filter!r}"
         try:
-            w, h = pyautogui.size()
+            w, h = gui_libs.pyautogui().size()
             if state == "minimize":
                 win.minimize()
             elif state == "maximize":
