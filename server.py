@@ -14,10 +14,8 @@ Run:
 
 from __future__ import annotations
 
-import ctypes
 import hmac
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -27,7 +25,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anyio
-import pyperclip
 import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.fastmcp.exceptions import ToolError
@@ -38,8 +35,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+import agent_platform
 import config as cfg
-import gui_libs
 import security
 from tools import browser as _tools_browser
 from tools import files_ext as _tools_files_ext
@@ -226,51 +223,10 @@ def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 def _require_session() -> None:
     """Refuse GUI control unless this process owns an interactive desktop.
 
-    SESSIONNAME is not always exported into the environment, so on Windows we
-    ask Windows directly: the current process must sit in the same session as
-    the console (the session that owns the visible desktop / explorer.exe).
-    Other platforms have no Win32 session to compare, so the gate only checks
-    that the GUI library can load and reach a display.
+    The backend decides what that means per platform: on Windows the process
+    must sit in the console session, on POSIX the display must be reachable.
     """
-    if os.name != "nt":
-        try:
-            gui_libs.pyautogui()
-        except RuntimeError as exc:
-            raise RuntimeError(
-                f"No interactive desktop available for GUI control: {exc}"
-            ) from exc
-        return
-
-    import ctypes
-    from ctypes import wintypes
-
-    k32 = ctypes.windll.kernel32
-    session_id = wintypes.DWORD()
-    if not k32.ProcessIdToSessionId(wintypes.DWORD(os.getpid()), ctypes.byref(session_id)):
-        raise RuntimeError("Could not determine the Windows session id for this process.")
-
-    try:
-        import win32ts  # type: ignore
-
-        console_session = win32ts.WTSGetActiveConsoleSessionId()
-    except Exception:
-        console_session = None
-
-    if console_session and console_session != session_id.value:
-        raise RuntimeError(
-            f"This MCP server runs in Windows session {session_id.value} but the active "
-            f"console session is {console_session}. GUI control needs the server to run "
-            f"inside the logged-in desktop session."
-        )
-
-    # Final proof: can we actually capture the screen?
-    try:
-        gui_libs.pyautogui().screenshot()
-    except Exception as exc:
-        raise RuntimeError(
-            f"No interactive desktop available for GUI control: {exc}. "
-            f"Start the server from a logged-in Windows session."
-        ) from exc
+    agent_platform.current().require_desktop()
 
 
 # --------------------------------------------------------------------------
@@ -303,20 +259,9 @@ def run_command(
 
     _log("run_command", f"shell={shell} cwd={workdir} cmd={command!r}")
 
-    if shell == "cmd":
-        argv = ["cmd", "/d", "/c", command]
-        prefix = ""
-    else:
-        argv = [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command,
-        ]
-        prefix = ""
+    be = agent_platform.current()
+    argv = be.shell_command(command, shell)
+    prefix = ""
 
     started = time.time()
     try:
@@ -325,7 +270,7 @@ def run_command(
             cwd=workdir,
             capture_output=True,
             timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            **be.spawn_shell(command, shell),
         )
     except subprocess.TimeoutExpired as exc:
         out = security.sanitize_output((exc.stdout or b"").decode("utf-8", "replace"))
@@ -353,45 +298,26 @@ def get_system_info() -> str:
     """Get OS, CPU, RAM, disk and session information about this PC."""
     import platform
 
-    class _MemStatus(ctypes.Structure):
-        _fields_ = [
-            ("dwLength", ctypes.c_ulong),
-            ("dwMemoryLoad", ctypes.c_ulong),
-            ("ullTotalPhys", ctypes.c_ulonglong),
-            ("ullAvailPhys", ctypes.c_ulonglong),
-            ("ullTotalPageFile", ctypes.c_ulonglong),
-            ("ullAvailPageFile", ctypes.c_ulonglong),
-            ("ullTotalVirtual", ctypes.c_ulonglong),
-            ("ullAvailVirtual", ctypes.c_ulonglong),
-            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-        ]
+    be = agent_platform.current()
+    mem = be.metrics()
+    if isinstance(mem, agent_platform.Unavailable):
+        return mem.message()
 
-    mem = _MemStatus()
-    mem.dwLength = ctypes.sizeof(_MemStatus)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
-
-    total_gb = mem.ullTotalPhys / 1024**3
-    free_gb = mem.ullAvailPhys / 1024**3
-
-    disk = shutil.disk_usage("C:\\")
-    try:
-        import psutil  # type: ignore
-
-        cpu_pct = psutil.cpu_percent(interval=0.2)
-        procs = len(psutil.pids())
-    except Exception:
-        cpu_pct = "n/a"
-        procs = "n/a"
+    roots = be.disk_roots()
+    disk_total, disk_free, _ = be.disk_usage(roots[0])
+    # Windows reports `disk_c:`; POSIX has one root and reports `disk:/`.
+    letter = Path(roots[0]).anchor.rstrip(":\\/").lower()
+    disk_label = f"disk_{letter}:" if letter else "disk:"
 
     return (
         f"hostname: {platform.node()}\n"
         f"os: {platform.platform()}\n"
         f"python: {sys.version.split()[0]}\n"
-        f"cpu_cores: {os.cpu_count()}  cpu_usage: {cpu_pct}\n"
-        f"ram: {total_gb:.1f} GB total / {free_gb:.1f} GB free ({mem.dwMemoryLoad}% used)\n"
-        f"disk_c: {disk.total / 1024**3:.1f} GB total / {disk.free / 1024**3:.1f} GB free\n"
-        f"user: {os.environ.get('USERNAME', '?')}  session: {os.environ.get('SESSIONNAME', 'none')}\n"
-        f"processes: {procs}\n"
+        f"cpu_cores: {os.cpu_count()}  cpu_usage: {mem.cpu_pct_display}\n"
+        f"ram: {mem.ram_total_gb:.1f} GB total / {mem.ram_free_gb:.1f} GB free ({mem.ram_used_pct}% used)\n"
+        f"{disk_label}: {disk_total:.1f} GB total / {disk_free:.1f} GB free\n"
+        f"user: {be.session_user()}  session: {be.session_name()}\n"
+        f"processes: {mem.process_count}\n"
         f"now: {datetime.now().isoformat(timespec='seconds')}"
     )
 
@@ -400,25 +326,9 @@ def get_system_info() -> str:
 def list_processes(name_filter: str = "") -> str:
     """List running processes, optionally filtered by a case-insensitive name fragment."""
     _require_session()
-    out = subprocess.run(
-        ["tasklist", "/FO", "CSV", "/NH"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).stdout
-    rows = []
-    needle = name_filter.lower().strip()
-    for line in out.splitlines():
-        if not line.strip():
-            continue
-        if needle and needle not in line.lower():
-            continue
-        rows.append(line)
-    if not rows:
-        return "No matching processes."
-    return "\n".join(rows[:200]) + f"\n[total shown: {len(rows)}]"
+    be = agent_platform.current()
+    out = be.list_processes(name_filter)
+    return out.message() if isinstance(out, agent_platform.Unavailable) else out
 
 
 @mcp.tool(
@@ -428,17 +338,7 @@ def list_processes(name_filter: str = "") -> str:
 def kill_process(pid: int, force: bool = True) -> str:
     """Terminate a running process by PID."""
     _log("kill_process", f"pid={pid} force={force}")
-    args = ["taskkill", "/PID", str(pid), "/T"]
-    if force:
-        args.append("/F")
-    proc = subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return f"exit={proc.returncode}\n{proc.stdout.strip()}\n{proc.stderr.strip()}".strip()
+    return agent_platform.current().kill_process(pid, force)
 
 
 @mcp.tool(
@@ -454,18 +354,7 @@ def open_application(target: str, arguments: str = "") -> str:
     """
     _log("open_application", f"target={target!r} args={arguments!r}")
     try:
-        if arguments:
-            argv = [target, *shlex.split(arguments, posix=False)]
-            proc = subprocess.Popen(
-                argv,
-                shell=False,
-                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-            )
-            time.sleep(1.0)
-            return f"launched pid={proc.pid}: {target} {arguments}".strip()
-        os.startfile(target)
-        time.sleep(1.0)
-        return f"launched: {target}"
+        return agent_platform.current().open_target(target, arguments)
     except Exception as exc:
         return f"ERROR: {exc}"
 
@@ -709,22 +598,10 @@ def move_path(source: str, destination: str, overwrite: bool = False) -> str:
 
 def _list_monitors() -> list[tuple[int, int, int, int]]:
     """Return list of (left, top, right, bottom) for all connected monitors."""
-    from ctypes import wintypes
-
-    monitors: list[tuple[int, int, int, int]] = []
-
-    class _RECT(ctypes.Structure):
-        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-    cb_type = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(_RECT), wintypes.LPARAM)
-
-    def _cb(_hmon, _hdc, lprect, _lparam):
-        r = lprect.contents
-        monitors.append((r.left, r.top, r.right, r.bottom))
-        return 1
-
-    ctypes.windll.user32.EnumDisplayMonitors(0, 0, cb_type(_cb), 0)
-    return monitors
+    mons = agent_platform.current().list_monitors()
+    if isinstance(mons, agent_platform.Unavailable):
+        return []
+    return [(m.left, m.top, m.right, m.bottom) for m in mons]
 
 
 def _draw_coord_grid(img, origin_x: int = 0, origin_y: int = 0, step: int = 200):
@@ -763,42 +640,15 @@ def take_screenshot(
         max_width: Optional max width in pixels to downscale (0 = original resolution).
     """
     from PIL import Image as PILImage
-    from PIL import ImageGrab
 
     _require_session()
-    origin_x, origin_y = 0, 0
-
-    if window_title.strip():
-        needle = window_title.strip().lower()
-        target_win = next(
-            (w for w in gui_libs.pygetwindow().getAllWindows() if w.title and needle in w.title.lower()),
-            None,
-        )
-        if not target_win:
-            raise ValueError(f"No window matching {window_title!r}")
-        bbox = (target_win.left, target_win.top, target_win.left + target_win.width, target_win.top + target_win.height)
-        origin_x, origin_y = target_win.left, target_win.top
-        img = ImageGrab.grab(bbox=bbox, all_screens=True)
-    elif region.strip():
-        parts = [int(p.strip()) for p in region.split(",")]
-        if len(parts) != 4:
-            raise ValueError("region must be 'x,y,w,h'")
-        rx, ry, rw, rh = parts
-        origin_x, origin_y = rx, ry
-        img = ImageGrab.grab(bbox=(rx, ry, rx + rw, ry + rh), all_screens=True)
-    elif monitor is not None:
-        if monitor == 0:
-            img = ImageGrab.grab(all_screens=True)
-        else:
-            mons = _list_monitors()
-            idx = int(monitor) - 1
-            if idx < 0 or idx >= len(mons):
-                raise ValueError(f"Monitor {monitor} not found (available: 1..{len(mons)})")
-            bbox = mons[idx]
-            origin_x, origin_y = bbox[0], bbox[1]
-            img = ImageGrab.grab(bbox=bbox, all_screens=True)
-    else:
-        img = gui_libs.pyautogui().screenshot()
+    be = agent_platform.current()
+    shot = be.capture_screen(
+        window_title=window_title, region=region, monitor=monitor
+    )
+    if isinstance(shot, agent_platform.Unavailable):
+        raise RuntimeError(shot.message())
+    img, (origin_x, origin_y) = shot
 
     if grid:
         img = _draw_coord_grid(img.convert("RGB"), origin_x=origin_x, origin_y=origin_y)
@@ -822,13 +672,18 @@ def take_screenshot(
 @mcp.tool(annotations=RO, structured_output=False)
 def get_screen_info() -> str:
     """Get screen resolution and current mouse cursor position."""
-    try:
-        pg = gui_libs.pyautogui()
-    except RuntimeError as exc:
-        return f"UNAVAILABLE: {exc}"
-    w, h = pg.size()
-    x, y = pg.position()
-    return f"resolution: {w}x{h}\ncursor: {x},{y}\nprimary_screen_bounds: {pg.onScreen(x, y)}"
+    be = agent_platform.current()
+    size = be.screen_size()
+    if isinstance(size, agent_platform.Unavailable):
+        return size.message()
+    pos = be.cursor_position()
+    if isinstance(pos, agent_platform.Unavailable):
+        return pos.message()
+    w, h = size
+    on_screen = be.cursor_on_screen(pos.x, pos.y)
+    if isinstance(on_screen, agent_platform.Unavailable):
+        return on_screen.message()
+    return f"resolution: {w}x{h}\ncursor: {pos.x},{pos.y}\nprimary_screen_bounds: {on_screen}"
 
 
 # --------------------------------------------------------------------------
@@ -843,13 +698,9 @@ def get_screen_info() -> str:
 def mouse_move(x: int, y: int, duration: float = 0.25) -> str:
     """Move the mouse cursor to an absolute screen coordinate."""
     _require_session()
-    pg = gui_libs.pyautogui()
-    w, h = pg.size()
-    x = max(0, min(int(x), w - 1))
-    y = max(0, min(int(y), h - 1))
-    pg.moveTo(x, y, duration=max(0.0, float(duration)))
+    result = agent_platform.current().mouse_move(x, y, duration)
     _log("mouse_move", f"to {x},{y}")
-    return f"cursor now at {x},{y} (screen {w}x{h})"
+    return result
 
 
 @mcp.tool(
@@ -873,13 +724,12 @@ def mouse_click(
         double: Set true for a double-click.
     """
     _require_session()
-    pg = gui_libs.pyautogui()
-    if x is not None and y is not None:
-        pg.moveTo(int(x), int(y), duration=0.15)
-    pg.click(button=button, clicks=int(clicks), double=bool(double), interval=0.08)
-    pos = pg.position()
-    _log("mouse_click", f"button={button} clicks={clicks} at {pos[0]},{pos[1]}")
-    return f"clicked {button} at {pos[0]},{pos[1]}"
+    click = agent_platform.MouseClick(
+        button=button, clicks=int(clicks), double=bool(double), interval=0.08
+    )
+    result = agent_platform.current().mouse_click(x, y, click)
+    _log("mouse_click", f"button={button} clicks={clicks} at {result}")
+    return result
 
 
 @mcp.tool(
@@ -896,11 +746,17 @@ def mouse_drag(
 ) -> str:
     """Press, drag and release the mouse between two coordinates."""
     _require_session()
-    pg = gui_libs.pyautogui()
-    pg.moveTo(int(start_x), int(start_y), duration=0.15)
-    pg.dragTo(int(end_x), int(end_y), duration=max(0.1, float(duration)), button=button)
+    drag = agent_platform.MouseDrag(
+        start_x=start_x,
+        start_y=start_y,
+        end_x=end_x,
+        end_y=end_y,
+        button=button,
+        duration=duration,
+    )
+    result = agent_platform.current().mouse_drag(drag)
     _log("mouse_drag", f"({start_x},{start_y}) -> ({end_x},{end_y}) button={button}")
-    return f"dragged ({start_x},{start_y}) -> ({end_x},{end_y})"
+    return result
 
 
 @mcp.tool(
@@ -910,44 +766,15 @@ def mouse_drag(
 def mouse_scroll(clicks: int, x: int | None = None, y: int | None = None) -> str:
     """Scroll the mouse wheel. Positive clicks scroll up, negative scrolls down."""
     _require_session()
-    pg = gui_libs.pyautogui()
-    if x is not None and y is not None:
-        pg.moveTo(int(x), int(y), duration=0.1)
-    pg.scroll(int(clicks))
+    result = agent_platform.current().mouse_scroll(clicks, x, y)
     _log("mouse_scroll", f"clicks={clicks}")
-    return f"scrolled {clicks} clicks"
+    return result
 
 
 # --------------------------------------------------------------------------
 # Keyboard
 # --------------------------------------------------------------------------
 
-_KEY_ALIASES = {
-    "enter": "enter",
-    "return": "enter",
-    "esc": "escape",
-    "escape": "escape",
-    "tab": "tab",
-    "space": "space",
-    "backspace": "backspace",
-    "delete": "delete",
-    "del": "delete",
-    "insert": "insert",
-    "home": "home",
-    "end": "end",
-    "pageup": "pageup",
-    "pagedown": "pagedown",
-    "up": "up",
-    "down": "down",
-    "left": "left",
-    "right": "right",
-    "win": "win",
-    "cmd": "command",
-    "ctrl": "ctrl",
-    "control": "ctrl",
-    "alt": "alt",
-    "shift": "shift",
-}
 
 
 @mcp.tool(
@@ -963,27 +790,9 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
         press_enter: Press Enter afterwards.
     """
     _require_session()
-    pg = gui_libs.pyautogui()
     _log("type_text", f"len={len(text)} clipboard={use_clipboard}")
-    if use_clipboard:
-        previous = None
-        try:
-            previous = pyperclip.paste()
-        except Exception:
-            previous = None
-        pyperclip.copy(text)
-        pg.hotkey("ctrl", "v")
-        time.sleep(0.25)
-        if previous is not None:
-            try:
-                pyperclip.copy(previous)
-            except Exception:
-                pass
-    else:
-        pg.typewrite(text, interval=0.01)
-    if press_enter:
-        pg.press("enter")
-    return f"typed {len(text)} characters" + (" + enter" if press_enter else "")
+    result = agent_platform.current().type_text(text, use_clipboard, press_enter)
+    return result.message() if isinstance(result, agent_platform.Unavailable) else result
 
 
 @mcp.tool(
@@ -997,17 +806,10 @@ def press_key(key: str) -> str:
     "ctrl+shift+t", "alt+tab").
     """
     _require_session()
-    pg = gui_libs.pyautogui()
     raw = key.strip()
     _log("press_key", raw)
-    if "+" in raw:
-        parts = [p.strip().lower() for p in raw.split("+") if p.strip()]
-        mapped = [_KEY_ALIASES.get(p, p) for p in parts]
-        pg.hotkey(*mapped)
-        return f"pressed hotkey: {raw} -> {mapped}"
-    single = _KEY_ALIASES.get(raw.lower(), raw.lower())
-    pg.press(single)
-    return f"pressed key: {raw} -> {single}"
+    result = agent_platform.current().press_key(raw)
+    return result.message() if isinstance(result, agent_platform.Unavailable) else result
 
 
 @mcp.tool(
@@ -1021,12 +823,17 @@ def clipboard(action: Literal["get", "set"], text: str = "") -> str:
         action: "get" to read, "set" to write.
         text: Text to write when action is "set".
     """
+    be = agent_platform.current()
     if action == "get":
-        value = pyperclip.paste()
+        value = be.clipboard_get()
+        if isinstance(value, agent_platform.Unavailable):
+            return value.message()
         if value:
             _tools_productivity.record_clipboard_entry(value, source="get")
         return value if value else "(clipboard empty)"
-    pyperclip.copy(text)
+    result = be.clipboard_set(text)
+    if isinstance(result, agent_platform.Unavailable):
+        return result.message()
     _tools_productivity.record_clipboard_entry(text, source="set")
     _log("clipboard_set", f"len={len(text)}")
     return f"OK: clipboard set ({len(text)} chars)"
@@ -1041,15 +848,15 @@ def clipboard(action: Literal["get", "set"], text: str = "") -> str:
 def list_windows(title_filter: str = "") -> str:
     """List visible top-level windows, optionally filtered by title text."""
     _require_session()
-    try:
-        gwx = gui_libs.pygetwindow()
-    except RuntimeError as exc:
-        return f"UNAVAILABLE: {exc}"
+    be = agent_platform.current()
+    windows = be.list_windows()
+    if isinstance(windows, agent_platform.Unavailable):
+        return windows.message()
     needle = title_filter.lower().strip()
     scope = security.get_access_scope()
     filter_by_apps = scope["mode"] in ("app", "combined") and bool(scope["allowed_apps"])
     rows = []
-    for win in gwx.getAllWindows():
+    for win in windows:
         if not win.title:
             continue
         if filter_by_apps and not security.app_is_allowed(win.title, scope["allowed_apps"]):
@@ -1060,7 +867,7 @@ def list_windows(title_filter: str = "") -> str:
             active = "ACTIVE" if win.isActive else ""
         except Exception:
             active = ""
-        rows.append(f"handle=0x{win._hWnd:08X}  {active:6s}  {win.title}")
+        rows.append(f"handle={be.window_handle(win)}  {active:6s}  {win.title}")
     if not rows:
         return "No matching windows."
     return "\n".join(rows[:200])
@@ -1073,22 +880,21 @@ def list_windows(title_filter: str = "") -> str:
 def focus_window(title_filter: str) -> str:
     """Bring a window to the foreground by matching part of its title."""
     _require_session()
+    be = agent_platform.current()
     try:
-        gwx = gui_libs.pygetwindow()
+        win = be.find_window(title_filter)
     except RuntimeError as exc:
         return f"UNAVAILABLE: {exc}"
-    needle = title_filter.lower().strip()
-    for win in gwx.getAllWindows():
-        if win.title and needle in win.title.lower():
-            try:
-                if win.isMinimized:
-                    win.restore()
-                win.activate()
-                _log("focus_window", win.title)
-                return f"focused: {win.title}"
-            except Exception as exc:
-                return f"ERROR activating {win.title}: {exc}"
-    return f"ERROR: no window matching {title_filter!r}"
+    if win is None:
+        return f"ERROR: no window matching {title_filter!r}"
+    try:
+        if win.isMinimized:
+            win.restore()
+        win.activate()
+        _log("focus_window", win.title)
+        return f"focused: {win.title}"
+    except Exception as exc:
+        return f"ERROR activating {win.title}: {exc}"
 
 
 @mcp.tool(
@@ -1098,21 +904,20 @@ def focus_window(title_filter: str) -> str:
 def close_window(title_filter: str) -> str:
     """Close a window by matching part of its title."""
     _require_session()
+    be = agent_platform.current()
     try:
-        gwx = gui_libs.pygetwindow()
+        win = be.find_window(title_filter)
     except RuntimeError as exc:
         return f"UNAVAILABLE: {exc}"
-    needle = title_filter.lower().strip()
-    for win in gwx.getAllWindows():
-        if win.title and needle in win.title.lower():
-            title = win.title
-            try:
-                win.close()
-                _log("close_window", title)
-                return f"closed: {title}"
-            except Exception as exc:
-                return f"ERROR closing {title}: {exc}"
-    return f"ERROR: no window matching {title_filter!r}"
+    if win is None:
+        return f"ERROR: no window matching {title_filter!r}"
+    title = win.title
+    try:
+        win.close()
+        _log("close_window", title)
+        return f"closed: {title}"
+    except Exception as exc:
+        return f"ERROR closing {title}: {exc}"
 
 
 # Register Fase 3, Fase 4 & Fase 5 modular tools

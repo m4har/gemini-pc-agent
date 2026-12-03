@@ -16,10 +16,10 @@ Run:
 
 from __future__ import annotations
 
+import agent_platform
 import asyncio
 import copy
 import csv
-import ctypes
 import difflib
 import hashlib
 import hmac
@@ -28,7 +28,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 import time
@@ -226,71 +225,36 @@ def _require_auth(request: Request, *, mutating: bool = False) -> JSONResponse |
 # ---------------------------------------------------------------------------
 
 
-class _FILETIME(ctypes.Structure):
-    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
-
-
-class _MemStatus(ctypes.Structure):
-    _fields_ = [
-        ("dwLength", ctypes.c_ulong),
-        ("dwMemoryLoad", ctypes.c_ulong),
-        ("ullTotalPhys", ctypes.c_ulonglong),
-        ("ullAvailPhys", ctypes.c_ulonglong),
-        ("ullTotalPageFile", ctypes.c_ulonglong),
-        ("ullAvailPageFile", ctypes.c_ulonglong),
-        ("ullTotalVirtual", ctypes.c_ulonglong),
-        ("ullAvailVirtual", ctypes.c_ulonglong),
-        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-    ]
-
-
-def _ft_to_int(ft: _FILETIME) -> int:
-    return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
-
-
-def _cpu_percent() -> float:
-    global _LAST_CPU_TIMES
-    idle, kernel, user = _FILETIME(), _FILETIME(), _FILETIME()
-    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
-        return 0.0
-    cur = (_ft_to_int(idle), _ft_to_int(kernel), _ft_to_int(user))
-    prev = _LAST_CPU_TIMES
-    _LAST_CPU_TIMES = cur
-    if prev is None:
-        return 0.0
-    d_idle = cur[0] - prev[0]
-    d_total = (cur[1] - prev[1]) + (cur[2] - prev[2])
-    if d_total <= 0:
-        return 0.0
-    busy = max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0))
-    return round(busy, 1)
-
-
 def _collect_system_sample() -> dict[str, Any]:
-    mem = _MemStatus()
-    mem.dwLength = ctypes.sizeof(_MemStatus)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
-
-    ram_total_gb = round(mem.ullTotalPhys / 1024**3, 2)
-    ram_free_gb = round(mem.ullAvailPhys / 1024**3, 2)
-    ram_used_pct = int(mem.dwMemoryLoad)
+    be = agent_platform.current()
+    mem = be.metrics()
+    if isinstance(mem, agent_platform.Unavailable):
+        ram_total_gb = ram_free_gb = 0.0
+        ram_used_pct = 0
+        cpu_pct = be.cpu_percent()
+    else:
+        ram_total_gb = round(mem.ram_total_gb, 2)
+        ram_free_gb = round(mem.ram_free_gb, 2)
+        ram_used_pct = int(mem.ram_used_pct)
+        cpu_pct = be.cpu_percent()
 
     disks: dict[str, dict[str, Any]] = {}
-    for drive in ("C:\\", "D:\\", "E:\\"):
-        if os.path.exists(drive):
+    for root in be.disk_roots():
+        if os.path.exists(root):
             try:
-                du = shutil.disk_usage(drive)
-                disks[drive[0]] = {
-                    "total_gb": round(du.total / 1024**3, 1),
-                    "free_gb": round(du.free / 1024**3, 1),
-                    "used_pct": round((du.used / du.total) * 100, 1) if du.total else 0.0,
+                total, free, used_pct = be.disk_usage(root)
+                label = Path(root).anchor.rstrip(":\\/").upper() or root
+                disks[label] = {
+                    "total_gb": round(total, 1),
+                    "free_gb": round(free, 1),
+                    "used_pct": round(used_pct, 1),
                 }
             except OSError:
                 pass
 
     sample = {
         "ts": datetime.now().isoformat(timespec="seconds"),
-        "cpu_pct": _cpu_percent(),
+        "cpu_pct": cpu_pct,
         "ram_pct": ram_used_pct,
         "ram_total_gb": ram_total_gb,
         "ram_free_gb": ram_free_gb,
@@ -343,12 +307,17 @@ def _public_base_url() -> str | None:
 
 
 def _autostart_shortcut_path() -> Path:
-    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Gemini PC Agent.lnk"
+    be = agent_platform.current()
+    path = be.autostart_path()
+    if isinstance(path, agent_platform.Unavailable):
+        return Path()
+    return Path(path)
 
 
 def _autostart_enabled() -> bool:
-    return _autostart_shortcut_path().exists()
+    be = agent_platform.current()
+    enabled = be.autostart_enabled()
+    return False if isinstance(enabled, agent_platform.Unavailable) else bool(enabled)
 
 
 def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
@@ -1421,10 +1390,11 @@ async def api_apps_open(request: Request) -> JSONResponse:
         return err
 
     def _scan():
-        import pygetwindow as gw
-
+        windows = agent_platform.current().list_windows()
+        if isinstance(windows, agent_platform.Unavailable):
+            return []
         seen: list[str] = []
-        for w in gw.getAllWindows():
+        for w in windows:
             title = (w.title or "").strip()
             if not title or len(title) < 2:
                 continue

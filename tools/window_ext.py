@@ -5,9 +5,9 @@ from __future__ import annotations
 import time
 from typing import Literal
 
-import gui_libs
 from mcp.types import ToolAnnotations
 
+import agent_platform
 import security
 
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -15,11 +15,7 @@ RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=Fa
 
 
 def _find_window(title_filter: str):
-    needle = title_filter.lower().strip()
-    for win in gui_libs.pygetwindow().getAllWindows():
-        if win.title and needle in win.title.lower():
-            return win
-    return None
+    return agent_platform.current().find_window(title_filter)
 
 
 def register(mcp) -> None:
@@ -85,7 +81,10 @@ def register(mcp) -> None:
         if not win:
             return f"ERROR: no window matching {title_filter!r}"
         try:
-            w, h = gui_libs.pyautogui().size()
+            size = agent_platform.current().screen_size()
+            if isinstance(size, agent_platform.Unavailable):
+                return size.message()
+            w, h = size
             if state == "minimize":
                 win.minimize()
             elif state == "maximize":
