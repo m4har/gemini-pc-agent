@@ -30,9 +30,10 @@ if (-not (Test-Path $venvPy)) {
 }
 
 # 3. Install pinned dependencies
-Write-Output "[3/5] Installing pinned dependencies from requirements.txt..."
+Write-Output "[3/5] Installing pinned dependencies from requirements.txt + requirements-windows.txt..."
 & $venvPy -m pip install --upgrade pip -q
 & $venvPy -m pip install -r (Join-Path $Root "requirements.txt") -q
+& $venvPy -m pip install -r (Join-Path $Root "requirements-windows.txt") -q
 
 # 4. Create config.json from config.example.json if missing
 $cfgPath = Join-Path $Root "config.json"

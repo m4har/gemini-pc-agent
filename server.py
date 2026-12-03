@@ -27,8 +27,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anyio
-import pyautogui
-import pygetwindow as gw
 import pyperclip
 import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
@@ -41,6 +39,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 import config as cfg
+import gui_libs
 import security
 from tools import browser as _tools_browser
 from tools import files_ext as _tools_files_ext
@@ -89,9 +88,6 @@ except Exception:  # pragma: no cover
 MAX_OUTPUT_CHARS = 50_000
 COMMAND_TIMEOUT_DEFAULT = 120
 COMMAND_TIMEOUT_MAX = 900
-
-pyautogui.FAILSAFE = False
-pyautogui.PAUSE = 0.05
 
 # --------------------------------------------------------------------------
 # MCP server
@@ -228,12 +224,23 @@ def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 
 
 def _require_session() -> None:
-    """Fail loudly if the process has no interactive desktop.
+    """Refuse GUI control unless this process owns an interactive desktop.
 
-    SESSIONNAME is not always exported into the environment, so we ask Windows
-    directly: the current process must sit in the same session as the console
-    (the session that owns the visible desktop / explorer.exe).
+    SESSIONNAME is not always exported into the environment, so on Windows we
+    ask Windows directly: the current process must sit in the same session as
+    the console (the session that owns the visible desktop / explorer.exe).
+    Other platforms have no Win32 session to compare, so the gate only checks
+    that the GUI library can load and reach a display.
     """
+    if os.name != "nt":
+        try:
+            gui_libs.pyautogui()
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"No interactive desktop available for GUI control: {exc}"
+            ) from exc
+        return
+
     import ctypes
     from ctypes import wintypes
 
@@ -258,7 +265,7 @@ def _require_session() -> None:
 
     # Final proof: can we actually capture the screen?
     try:
-        pyautogui.screenshot()
+        gui_libs.pyautogui().screenshot()
     except Exception as exc:
         raise RuntimeError(
             f"No interactive desktop available for GUI control: {exc}. "
@@ -763,7 +770,10 @@ def take_screenshot(
 
     if window_title.strip():
         needle = window_title.strip().lower()
-        target_win = next((w for w in gw.getAllWindows() if w.title and needle in w.title.lower()), None)
+        target_win = next(
+            (w for w in gui_libs.pygetwindow().getAllWindows() if w.title and needle in w.title.lower()),
+            None,
+        )
         if not target_win:
             raise ValueError(f"No window matching {window_title!r}")
         bbox = (target_win.left, target_win.top, target_win.left + target_win.width, target_win.top + target_win.height)
@@ -788,7 +798,7 @@ def take_screenshot(
             origin_x, origin_y = bbox[0], bbox[1]
             img = ImageGrab.grab(bbox=bbox, all_screens=True)
     else:
-        img = pyautogui.screenshot()
+        img = gui_libs.pyautogui().screenshot()
 
     if grid:
         img = _draw_coord_grid(img.convert("RGB"), origin_x=origin_x, origin_y=origin_y)
@@ -812,9 +822,13 @@ def take_screenshot(
 @mcp.tool(annotations=RO, structured_output=False)
 def get_screen_info() -> str:
     """Get screen resolution and current mouse cursor position."""
-    w, h = pyautogui.size()
-    x, y = pyautogui.position()
-    return f"resolution: {w}x{h}\ncursor: {x},{y}\nprimary_screen_bounds: {pyautogui.onScreen(x, y)}"
+    try:
+        pg = gui_libs.pyautogui()
+    except RuntimeError as exc:
+        return f"UNAVAILABLE: {exc}"
+    w, h = pg.size()
+    x, y = pg.position()
+    return f"resolution: {w}x{h}\ncursor: {x},{y}\nprimary_screen_bounds: {pg.onScreen(x, y)}"
 
 
 # --------------------------------------------------------------------------
@@ -829,10 +843,11 @@ def get_screen_info() -> str:
 def mouse_move(x: int, y: int, duration: float = 0.25) -> str:
     """Move the mouse cursor to an absolute screen coordinate."""
     _require_session()
-    w, h = pyautogui.size()
+    pg = gui_libs.pyautogui()
+    w, h = pg.size()
     x = max(0, min(int(x), w - 1))
     y = max(0, min(int(y), h - 1))
-    pyautogui.moveTo(x, y, duration=max(0.0, float(duration)))
+    pg.moveTo(x, y, duration=max(0.0, float(duration)))
     _log("mouse_move", f"to {x},{y}")
     return f"cursor now at {x},{y} (screen {w}x{h})"
 
@@ -858,10 +873,11 @@ def mouse_click(
         double: Set true for a double-click.
     """
     _require_session()
+    pg = gui_libs.pyautogui()
     if x is not None and y is not None:
-        pyautogui.moveTo(int(x), int(y), duration=0.15)
-    pyautogui.click(button=button, clicks=int(clicks), double=bool(double), interval=0.08)
-    pos = pyautogui.position()
+        pg.moveTo(int(x), int(y), duration=0.15)
+    pg.click(button=button, clicks=int(clicks), double=bool(double), interval=0.08)
+    pos = pg.position()
     _log("mouse_click", f"button={button} clicks={clicks} at {pos[0]},{pos[1]}")
     return f"clicked {button} at {pos[0]},{pos[1]}"
 
@@ -880,8 +896,9 @@ def mouse_drag(
 ) -> str:
     """Press, drag and release the mouse between two coordinates."""
     _require_session()
-    pyautogui.moveTo(int(start_x), int(start_y), duration=0.15)
-    pyautogui.dragTo(int(end_x), int(end_y), duration=max(0.1, float(duration)), button=button)
+    pg = gui_libs.pyautogui()
+    pg.moveTo(int(start_x), int(start_y), duration=0.15)
+    pg.dragTo(int(end_x), int(end_y), duration=max(0.1, float(duration)), button=button)
     _log("mouse_drag", f"({start_x},{start_y}) -> ({end_x},{end_y}) button={button}")
     return f"dragged ({start_x},{start_y}) -> ({end_x},{end_y})"
 
@@ -893,9 +910,10 @@ def mouse_drag(
 def mouse_scroll(clicks: int, x: int | None = None, y: int | None = None) -> str:
     """Scroll the mouse wheel. Positive clicks scroll up, negative scrolls down."""
     _require_session()
+    pg = gui_libs.pyautogui()
     if x is not None and y is not None:
-        pyautogui.moveTo(int(x), int(y), duration=0.1)
-    pyautogui.scroll(int(clicks))
+        pg.moveTo(int(x), int(y), duration=0.1)
+    pg.scroll(int(clicks))
     _log("mouse_scroll", f"clicks={clicks}")
     return f"scrolled {clicks} clicks"
 
@@ -945,6 +963,7 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
         press_enter: Press Enter afterwards.
     """
     _require_session()
+    pg = gui_libs.pyautogui()
     _log("type_text", f"len={len(text)} clipboard={use_clipboard}")
     if use_clipboard:
         previous = None
@@ -953,7 +972,7 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
         except Exception:
             previous = None
         pyperclip.copy(text)
-        pyautogui.hotkey("ctrl", "v")
+        pg.hotkey("ctrl", "v")
         time.sleep(0.25)
         if previous is not None:
             try:
@@ -961,9 +980,9 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
             except Exception:
                 pass
     else:
-        pyautogui.typewrite(text, interval=0.01)
+        pg.typewrite(text, interval=0.01)
     if press_enter:
-        pyautogui.press("enter")
+        pg.press("enter")
     return f"typed {len(text)} characters" + (" + enter" if press_enter else "")
 
 
@@ -978,15 +997,16 @@ def press_key(key: str) -> str:
     "ctrl+shift+t", "alt+tab").
     """
     _require_session()
+    pg = gui_libs.pyautogui()
     raw = key.strip()
     _log("press_key", raw)
     if "+" in raw:
         parts = [p.strip().lower() for p in raw.split("+") if p.strip()]
         mapped = [_KEY_ALIASES.get(p, p) for p in parts]
-        pyautogui.hotkey(*mapped)
+        pg.hotkey(*mapped)
         return f"pressed hotkey: {raw} -> {mapped}"
     single = _KEY_ALIASES.get(raw.lower(), raw.lower())
-    pyautogui.press(single)
+    pg.press(single)
     return f"pressed key: {raw} -> {single}"
 
 
@@ -1021,11 +1041,15 @@ def clipboard(action: Literal["get", "set"], text: str = "") -> str:
 def list_windows(title_filter: str = "") -> str:
     """List visible top-level windows, optionally filtered by title text."""
     _require_session()
+    try:
+        gwx = gui_libs.pygetwindow()
+    except RuntimeError as exc:
+        return f"UNAVAILABLE: {exc}"
     needle = title_filter.lower().strip()
     scope = security.get_access_scope()
     filter_by_apps = scope["mode"] in ("app", "combined") and bool(scope["allowed_apps"])
     rows = []
-    for win in gw.getAllWindows():
+    for win in gwx.getAllWindows():
         if not win.title:
             continue
         if filter_by_apps and not security.app_is_allowed(win.title, scope["allowed_apps"]):
@@ -1049,8 +1073,12 @@ def list_windows(title_filter: str = "") -> str:
 def focus_window(title_filter: str) -> str:
     """Bring a window to the foreground by matching part of its title."""
     _require_session()
+    try:
+        gwx = gui_libs.pygetwindow()
+    except RuntimeError as exc:
+        return f"UNAVAILABLE: {exc}"
     needle = title_filter.lower().strip()
-    for win in gw.getAllWindows():
+    for win in gwx.getAllWindows():
         if win.title and needle in win.title.lower():
             try:
                 if win.isMinimized:
@@ -1070,8 +1098,12 @@ def focus_window(title_filter: str) -> str:
 def close_window(title_filter: str) -> str:
     """Close a window by matching part of its title."""
     _require_session()
+    try:
+        gwx = gui_libs.pygetwindow()
+    except RuntimeError as exc:
+        return f"UNAVAILABLE: {exc}"
     needle = title_filter.lower().strip()
-    for win in gw.getAllWindows():
+    for win in gwx.getAllWindows():
         if win.title and needle in win.title.lower():
             title = win.title
             try:

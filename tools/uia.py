@@ -10,7 +10,7 @@ import json
 import subprocess
 from typing import Any
 
-import pyautogui
+import gui_libs
 from mcp.types import ToolAnnotations
 
 import security
@@ -184,9 +184,13 @@ def register(mcp) -> None:
         if not match:
             return f"ERROR: UI element matching {name!r} not found in window {data.get('window', '?')!r}"
 
+        try:
+            pg = gui_libs.pyautogui()
+        except RuntimeError as exc:
+            return f"UNAVAILABLE: {exc}"
         cx, cy = int(match["cx"]), int(match["cy"])
-        pyautogui.moveTo(cx, cy, duration=0.12)
-        pyautogui.click(clicks=2 if double else 1, interval=0.08)
+        pg.moveTo(cx, cy, duration=0.12)
+        pg.click(clicks=2 if double else 1, interval=0.08)
         security.audit_log(
             "click_element",
             f"window={data.get('window', '')!r} type={match['type']} name={match['name']!r} at=({cx},{cy})",

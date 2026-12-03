@@ -1,0 +1,13 @@
+# Gemini PC Agent - Windows-only dependencies.
+#
+# Install on top of requirements.txt:
+#
+#   .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-windows.txt
+#
+# These wheels are Windows-only, so they live apart from the portable set:
+# installing requirements.txt alone works on macOS and Linux, where these
+# packages have no wheel at all.
+
+pywin32==312
+PyGetWindow==0.0.9
+pyautogui==0.9.54

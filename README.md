@@ -116,6 +116,23 @@ From here you can toggle **Windows Autostart (ON/OFF)**, set **Access Scope** (`
 .\.venv\Scripts\python.exe .\tests\test_phase6b.py
 ```
 
+### macOS / Linux: server boots without a display
+
+`requirements.txt` is portable. The Windows-only wheels (`pywin32`, `PyGetWindow`,
+`pyautogui`) and the macOS ones (`pyobjc`) live in `requirements-windows.txt` and
+`requirements-macos.txt`, and the server imports them lazily, so a headless host
+can import and serve the non-GUI tools:
+
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-macos.txt   # macOS
+.venv/bin/python -m pip install -r requirements.txt                            # Linux
+env -u DISPLAY .venv/bin/python -c "import server"                             # no display needed
+```
+
+GUI tools on such a host return `UNAVAILABLE: ...` naming the missing library
+instead of killing the process.
+
 ## Security Notice
 
 Read [SECURITY.md](SECURITY.md) before exposing your endpoint. Never commit `secret-token.txt`, `admin-token.txt`, `admin-totp.txt`, `public-url.txt`, or `config.json`.
