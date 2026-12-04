@@ -150,7 +150,7 @@ Output:
 Mode: tailscale
 Watchdog: running  PID=4711
 MCP_Server: running  PID=4713  port=8767
-Admin_UI: running  PID=4714  http://127.0.0.1:8768 (localhost only)
+Admin_UI: running  PID=4714  http://0.0.0.0:8768 (reachable on this host's interfaces)
 PublicURL: https://<your-host>.ts.net
 MCP_Endpoint: https://<your-host>.ts.net/<TOKEN>/mcp
 =============
@@ -214,7 +214,7 @@ That writes `~/.config/autostart/gemini-pc-agent.desktop` (honouring `XDG_CONFIG
 
 ## Web configuration
 
-Everything the agent does is configurable from the dashboard at `http://127.0.0.1:8768` — no file editing needed. The dashboard always binds loopback and always uses `admin-token.txt`, separate from the MCP token.
+Everything the agent does is configurable from the dashboard at `http://127.0.0.1:8768` — no file editing needed. The dashboard uses `admin-token.txt`, separate from the MCP token. It binds `127.0.0.1` by default; set **Admin Dashboard → Bind Host** to `0.0.0.0` (or a single interface address such as your Tailscale IP) to reach it from another machine. It is never proxied through the tunnel, so widening it only reaches the host's own interfaces.
 
 ### Settings tab
 
@@ -325,7 +325,7 @@ On Linux that resolves to `take_screenshot` → `list_windows` → `mouse_click`
 | Rotate admin token | `.\new-token.ps1 -Admin -Force` | regenerate `admin-token.txt` and restart |
 | Dashboard | `http://127.0.0.1:8768` | `http://127.0.0.1:8768` |
 
-The dashboard **always** binds `127.0.0.1:8768` on every platform — it is never exposed through the tunnel and uses a token separate from the MCP endpoint.
+The dashboard binds `127.0.0.1:8768` by default and is never proxied through the tunnel. `admin.host` accepts a literal IPv4 address or `localhost`; the default is loopback, and widening it is an explicit choice. It always uses a token separate from the MCP endpoint.
 
 ---
 
@@ -412,7 +412,7 @@ Options, best first: log into an X11 session from your display manager; or enabl
 | `AGENT_PLATFORM` | auto | Force a backend: `windows`, `macos`, `linux` (tests and probes) |
 | `DISPLAY` | — | X11 display, Linux only |
 
-The admin dashboard port is fixed at `8768` and always binds loopback.
+The admin dashboard port is fixed at `8768`. `admin.host` defaults to loopback; set it to `0.0.0.0` or a literal interface address to reach the dashboard from another machine on the same LAN or tailnet.
 
 `start.sh` and `start.ps1` both write `logs/runtime.json` (what the watchdog reads — a detached child may not inherit the environment) and `logs/state.json` (`started_at`, `watchdog_pid`, `server_pid`, `admin_pid`, `tunnel_pid`, ports, mode, url). `status.sh` and the dashboard's Runtime card read the same files.
 

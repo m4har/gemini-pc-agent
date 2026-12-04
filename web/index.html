@@ -513,7 +513,9 @@
 
           <fieldset>
             <legend>Admin Dashboard</legend>
-            <label>Bind Host (locked) <input name="admin.host" type="text" readonly></label>
+            <label>Bind Host <input name="admin.host" type="text" placeholder="127.0.0.1">
+              <small class="hint">127.0.0.1 keeps the dashboard local. 0.0.0.0 or a literal interface IP (e.g. the Tailscale address) makes it reachable from other machines — the token becomes the only barrier. It is still never proxied through the tunnel.</small>
+            </label>
             <label>Admin Port <span class="badge warn-bg">Restart</span> <input name="admin.port" type="number" min="1024" max="65535"></label>
             <label>Auto-Lock Idle Timeout (min) <input name="admin.session_minutes" type="number" min="5"></label>
           </fieldset>

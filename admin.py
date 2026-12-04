@@ -65,7 +65,22 @@ STATE_FILE = LOGS_DIR / "state.json"
 ACTION_LOG = LOGS_DIR / "actions.log"
 URL_FILE = BASE_DIR / "public-url.txt"
 
-ADMIN_HOST = "127.0.0.1"  # NON-NEGOTIABLE
+ADMIN_HOST = "127.0.0.1"  # default bind; admin.host in config.json may widen it
+
+
+def admin_bind_host() -> str:
+    """Where the dashboard listens.
+
+    Loopback unless the operator explicitly set admin.host in config.json
+    (validated by config.py: literal IPv4, localhost, or 0.0.0.0). The
+    dashboard is never proxied through the tunnel, so widening this exposes it
+    only to the interfaces the host itself has.
+    """
+    try:
+        host = str(cfg.get("admin.host", ADMIN_HOST) or ADMIN_HOST).strip()
+    except Exception:
+        return ADMIN_HOST
+    return host or ADMIN_HOST
 SESSION_COOKIE = "gemini_admin_session"
 _FALLBACK_JWT_SECRET = secrets.token_bytes(32)
 _REVOKED_JTIS: set[str] = set()
@@ -347,7 +362,7 @@ def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
         "heartbeat_age_sec": hb_age_sec,
         "heartbeat": hb,
         "state": st,
-        "admin": {"host": ADMIN_HOST, "port": c["admin"]["port"]},
+        "admin": {"host": admin_bind_host(), "port": c["admin"]["port"]},
         "public_url": pub_base,
         "mcp_health": _probe_url(f"http://127.0.0.1:{mcp_port}/health", timeout=2.0),
         "autostart_enabled": _autostart_enabled(),
@@ -469,7 +484,7 @@ async def health(_request: Request) -> JSONResponse:
         {
             "status": "ok",
             "service": "WindowsPCAgentAdmin",
-            "bind": ADMIN_HOST,
+            "bind": admin_bind_host(),
             "port": c["admin"]["port"],
             "mcp_port": c["server"]["port"],
             "auth": "admin-token" if _load_admin_token() else "unconfigured",
@@ -1768,5 +1783,7 @@ if __name__ == "__main__":
     if port == mcp_port:
         raise SystemExit(f"REFUSED: admin port ({port}) must not equal MCP server port ({mcp_port})")
     app = build_app()
-    print(f"WindowsPCAgentAdmin listening on http://{ADMIN_HOST}:{port} (localhost only)", flush=True)
-    uvicorn.run(app, host=ADMIN_HOST, port=port, log_level="info", access_log=False)
+    host = admin_bind_host()
+    where = "localhost only" if host in ("127.0.0.1", "localhost", "::1") else "reachable on this host's interfaces"
+    print(f"WindowsPCAgentAdmin listening on http://{host}:{port} ({where})", flush=True)
+    uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)

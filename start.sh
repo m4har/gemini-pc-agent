@@ -77,6 +77,7 @@ defaults = {
     "admin_enabled": True,
     "admin_port": 8768,
     "https_port": 443,
+    "admin_host": "127.0.0.1",
 }
 path = Path(sys.argv[1])
 if path.exists():
@@ -101,21 +102,24 @@ if path.exists():
         defaults["admin_port"] = int(admin["port"])
     if tunnel.get("https_port"):
         defaults["https_port"] = int(tunnel["https_port"])
+    if admin.get("host"):
+        defaults["admin_host"] = str(admin["host"])
 print(
     f"{defaults['port']} {defaults['mode']} {defaults['expose']} "
     f"{1 if defaults['admin_enabled'] else 0} {defaults['admin_port']} "
-    f"{defaults['host']} {defaults['https_port']}"
+    f"{defaults['host']} {defaults['https_port']} {defaults['admin_host']}"
 )
 PY
 }
 
-read -r CFG_PORT CFG_MODE CFG_EXPOSE CFG_ADMIN_ENABLED CFG_ADMIN_PORT CFG_HOST CFG_HTTPS_PORT <<EOF
+read -r CFG_PORT CFG_MODE CFG_EXPOSE CFG_ADMIN_ENABLED CFG_ADMIN_PORT CFG_HOST CFG_HTTPS_PORT CFG_ADMIN_HOST <<EOF
 $(read_config)
 EOF
 
 PORT="${PORT_OVERRIDE:-$CFG_PORT}"
 HOST="${CFG_HOST:-127.0.0.1}"
 HTTPS_PORT="${CFG_HTTPS_PORT:-443}"
+ADMIN_HOST="${CFG_ADMIN_HOST:-127.0.0.1}"
 MODE="${MODE_OVERRIDE:-$CFG_MODE}"
 EXPOSE="$CFG_EXPOSE"
 ADMIN_ENABLED="$CFG_ADMIN_ENABLED"
@@ -344,7 +348,9 @@ PY
     echo "LocalHealth: $(health_summary "$PORT")"
 
     if [ "$ADMIN_ENABLED" = "1" ]; then
-        echo "AdminHealth: $(health_summary "$ADMIN_PORT") (http://127.0.0.1:$ADMIN_PORT)"
+        local admin_where="localhost only"
+        case "$ADMIN_HOST" in 127.0.0.1|localhost|::1) ;; *) admin_where="reachable on this host's interfaces" ;; esac
+        echo "AdminHealth: $(health_summary "$ADMIN_PORT") (http://$ADMIN_HOST:$ADMIN_PORT, $admin_where)"
     fi
 
     local pub
@@ -575,7 +581,9 @@ PY
     echo "Watchdog: running  PID=$watchdog_pid"
     echo "MCP_Server: running  PID=${server_pid:-unknown}  ${HOST}:${PORT}"
     if [ "$ADMIN_ENABLED" = "1" ]; then
-        echo "Admin_UI: running  PID=${admin_pid:-unknown}  http://127.0.0.1:$ADMIN_PORT (localhost only)"
+        local admin_where="localhost only"
+        case "$ADMIN_HOST" in 127.0.0.1|localhost|::1) ;; *) admin_where="reachable on this host's interfaces" ;; esac
+        echo "Admin_UI: running  PID=${admin_pid:-unknown}  http://$ADMIN_HOST:$ADMIN_PORT ($admin_where)"
     fi
     [ "$MODE" = "cloudflare" ] && echo "Tunnel: running  PID=${tunnel_pid:-unknown}"
     echo "PublicURL: ${public:-none}"

@@ -207,20 +207,22 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     server = cfg.setdefault("server", {})
     tunnel = cfg.setdefault("tunnel", {})
 
-    # Admin dashboard must NEVER bind externally.
-    admin["host"] = "127.0.0.1"
+    # Both listeners accept only a literal address. A value the resolver turns
+    # into "all interfaces" ("" or "*") is refused, because that is how an agent
+    # ends up public by accident.
+    def _literal_host(value: object, default: str, field: str) -> str:
+        host = str(value or default).strip()
+        if host in ("127.0.0.1", "localhost", "0.0.0.0", "::1", "::"):
+            return host
+        if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+            return host
+        raise ValueError(f"{field} ({host!r}) must be an IP address or localhost")
 
-    # The MCP server may bind wider, but only to a literal IP or "localhost" --
-    # a value the resolver turns into "all interfaces" ("" or "*") is refused,
-    # because that is how an agent ends up public by accident.
-    server_host = str(server.get("host") or "127.0.0.1").strip()
-    if server_host not in ("127.0.0.1", "localhost", "0.0.0.0", "::1") and not re.fullmatch(
-        r"\d{1,3}(?:\.\d{1,3}){3}", server_host
-    ):
-        raise ValueError(
-            f"server.host ({server_host!r}) must be an IP address or localhost"
-        )
-    server["host"] = server_host
+    server["host"] = _literal_host(server.get("host"), "127.0.0.1", "server.host")
+
+    # The dashboard defaults to loopback and is never proxied through the
+    # tunnel; widening it is an explicit, validated choice (admin.host).
+    admin["host"] = _literal_host(admin.get("host"), "127.0.0.1", "admin.host")
 
     server_port = int(server.get("port", 8767))
     target_port = int(tunnel.get("target_port", server_port))
