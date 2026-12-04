@@ -306,11 +306,16 @@ def _public_base_url() -> str | None:
 
 
 def _autostart_shortcut_path() -> Path:
+    """Where autostart lives on this OS, or a path that cannot exist.
+
+    `Path()` would be `Path('.')`, which always "exists" and would make the
+    dashboard claim autostart is on for any platform without one.
+    """
     be = agent_platform.current()
     path = be.autostart_path()
     if isinstance(path, agent_platform.Unavailable):
-        return Path()
-    return Path(path)
+        return BASE_DIR / "logs" / ".no-autostart-on-this-platform"
+    return Path(str(path))
 
 
 def _autostart_enabled() -> bool:
@@ -1361,22 +1366,37 @@ async def api_autostart_post(request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"error": "invalid_json"}, status_code=400)
     enabled = bool(body.get("enabled", False))
-    script = str(BASE_DIR / "install-autostart.ps1")
-    flag = "-Install" if enabled else "-Uninstall"
-    proc = await asyncio.to_thread(
-        subprocess.run,
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, flag],
-        cwd=str(BASE_DIR),
-        capture_output=True,
-        text=True,
-        timeout=20,
-        **agent_platform.current().hidden_console_kwargs(),
-    )
+    be = agent_platform.current()
+
+    if os.name == "nt":
+        script = str(BASE_DIR / "install-autostart.ps1")
+        flag = "-Install" if enabled else "-Uninstall"
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", script, flag],
+            cwd=str(BASE_DIR),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            **be.hidden_console_kwargs(),
+        )
+        detail = f"rc={proc.returncode}"
+        failure = (proc.stderr or proc.stdout or "").strip()
+    else:
+        # POSIX writes a .desktop entry or a LaunchAgent directly; no shell-out.
+        result = await asyncio.to_thread(be.set_autostart, enabled)
+        detail = f"seam={'unavailable' if isinstance(result, agent_platform.Unavailable) else 'ok'}"
+        if isinstance(result, agent_platform.Unavailable):
+            failure = result.message()
+        else:
+            failure = ""
+
     actual = _autostart_enabled()
-    _audit("admin_autostart", f"requested={enabled} actual={actual} rc={proc.returncode}")
-    if proc.returncode != 0 or actual != enabled:
+    _audit("admin_autostart", f"requested={enabled} actual={actual} {detail}")
+    if failure or actual != enabled:
         return JSONResponse(
-            {"error": (proc.stderr or proc.stdout or "Failed to update autostart").strip(), "enabled": actual},
+            {"error": failure or "Failed to update autostart", "enabled": actual},
             status_code=500,
         )
     return JSONResponse({"ok": True, "enabled": actual, "path": str(_autostart_shortcut_path())})
@@ -1513,6 +1533,27 @@ async def api_control_emergency(request: Request) -> JSONResponse:
     )
 
 
+def _launcher_command(action: str) -> tuple[list[str] | None, str]:
+    """The command that drives start/stop/restart on this OS.
+
+    Windows keeps using `start.ps1`, byte for byte. POSIX uses the shell
+    scripts beside it, so the dashboard behaves the same on a Mac or Linux box
+    without a second code path in the UI.
+    """
+    if os.name == "nt":
+        return (
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+             str(BASE_DIR / "start.ps1")],
+            "start.ps1",
+        )
+    script = BASE_DIR / "start.sh"
+    if not script.exists():
+        return None, "start.sh is missing, so the service cannot be controlled from here"
+    if action == "stop":
+        return (["/bin/sh", str(script), "--stop"], "start.sh --stop")
+    return (["/bin/sh", str(script)], "start.sh")
+
+
 async def api_control(request: Request) -> JSONResponse:
     err = _require_auth(request, mutating=True)
     if err:
@@ -1522,24 +1563,69 @@ async def api_control(request: Request) -> JSONResponse:
         return JSONResponse({"error": "invalid_action"}, status_code=400)
 
     _audit("admin_control", f"action={action}")
-    ps_script = str(BASE_DIR / "start.ps1")
+    argv, label = _launcher_command(action)
+    if argv is None:
+        return JSONResponse({"error": label}, status_code=501)
 
+    # Detached, so this response reaches the browser before the process tree
+    # it is controlling goes away.
+    subprocess.Popen(argv, cwd=str(BASE_DIR), **agent_platform.current().detached_kwargs())
     if action == "stop":
-        # Detached stop so HTTP response returns cleanly before admin exits.
-        subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script, "-Stop"],
-            cwd=str(BASE_DIR),
-            **agent_platform.current().detached_kwargs(),
-        )
         return JSONResponse({"ok": True, "action": "stop", "message": "Stopping agent & dashboard..."})
-
-    # Both start and restart run start.ps1 detached (it stops old processes and starts fresh from config.json).
-    subprocess.Popen(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script],
-        cwd=str(BASE_DIR),
-        **agent_platform.current().detached_kwargs(),
+    return JSONResponse(
+        {"ok": True, "action": action, "message": f"Triggered {action} via {label}..."}
     )
-    return JSONResponse({"ok": True, "action": action, "message": f"Triggered {action} via start.ps1..."})
+
+
+async def api_platform(request: Request) -> JSONResponse:
+    """Platform identity plus a live capability report.
+
+    This is what the Settings tab reads: the dashboard should tell the truth
+    about what the agent can do on this machine, not what it can do in general.
+    """
+    err = _require_auth(request)
+    if err:
+        return err
+
+    be = agent_platform.current()
+
+    def _build() -> dict[str, Any]:
+        from agent_platform import caps as caps_mod
+
+        reported = caps_mod.report(be)
+        st = _read_json(STATE_FILE)
+        pid = st.get("admin_pid") if isinstance(st, dict) else None
+        uptime = None
+        started = st.get("started_at") if isinstance(st, dict) else None
+        if isinstance(started, str):
+            try:
+                uptime = int((datetime.now() - datetime.fromisoformat(started)).total_seconds())
+            except ValueError:
+                uptime = None
+        autostart = be.autostart_enabled()
+        conf = cfg.load()
+        return {
+            "platform": {
+                "name": be.name,
+                "label": getattr(be, "label", be.name),
+                "family": "windows" if os.name == "nt" else sys.platform,
+                "python": sys.version.split()[0],
+                "venv": be.venv_python(),
+                "server_port": int(conf["server"]["port"]),
+                "admin_port": int(conf["admin"]["port"]),
+                "pid": pid,
+                "uptime": uptime,
+                "autostart_enabled": (
+                    False if isinstance(autostart, agent_platform.Unavailable) else bool(autostart)
+                ),
+                "launcher": "start.ps1" if os.name == "nt" else "start.sh",
+            },
+            "capabilities": [c.as_dict() for c in reported],
+            "summary": caps_mod.summary(reported),
+        }
+
+    payload = await asyncio.to_thread(_build)
+    return JSONResponse(payload)
 
 
 async def api_events(request: Request):
@@ -1616,6 +1702,7 @@ def build_app():
         Route("/api/logout", api_logout, methods=["POST"]),
         Route("/api/me", api_me, methods=["GET"]),
         Route("/api/status", api_status, methods=["GET"]),
+        Route("/api/platform", api_platform, methods=["GET"]),
         Route("/api/system", api_system, methods=["GET"]),
         Route("/api/config", api_config_get, methods=["GET"]),
         Route("/api/config", api_config_put, methods=["PUT"]),
@@ -1665,6 +1752,7 @@ def build_app():
         Route("/api/logs/{name:str}", api_logs_file, methods=["GET"]),
         Route("/api/control/emergency", api_control_emergency, methods=["POST"]),
         Route("/api/control/{action:str}", api_control, methods=["POST"]),
+        Route("/api/service/{action:str}", api_control, methods=["POST"]),
         Route("/api/events", api_events, methods=["GET"]),
         Mount("/static", app=StaticFiles(directory=str(WEB_DIR)), name="static"),
     ]

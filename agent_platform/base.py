@@ -65,6 +65,16 @@ class WindowInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class WindowGeometry:
+    """A window's rectangle on screen, in the space `mouse_move` uses."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, slots=True)
 class MonitorBounds:
     """One monitor's rectangle in screen coordinates."""
 
@@ -224,6 +234,31 @@ class PlatformBackend(Protocol):
 
     def window_handle(self, win: Any) -> str:
         """The handle text `list_windows` prints for a window."""
+        ...
+
+    # Window mutation. Each returns the tool's line or `Unavailable`, so the
+    # tool layer never touches a platform object directly — the pygetwindow
+    # API that Windows exposes does not exist on X11 or Quartz.
+    def window_geometry_of(self, win: Any) -> "WindowGeometry | Unavailable":
+        """Position and size of a window, in screen coordinates."""
+        ...
+
+    def focus_window(self, win: Any) -> str | Unavailable:
+        """Raise and focus a window; return the tool's line."""
+        ...
+
+    def close_window(self, win: Any) -> str | Unavailable:
+        """Ask a window to close; return the tool's line."""
+        ...
+
+    def move_resize_window(
+        self, win: Any, x: int | None, y: int | None, width: int | None, height: int | None
+    ) -> str | Unavailable:
+        """Move and/or resize; return the tool's line."""
+        ...
+
+    def set_window_state(self, win: Any, state: str) -> str | Unavailable:
+        """`minimize`, `maximize`, `restore`, `snap_left`, `snap_right`."""
         ...
 
     # -- clipboard ---------------------------------------------------------
@@ -397,4 +432,15 @@ class PlatformBackend(Protocol):
 
     def venv_python(self) -> str:
         """The interpreter the watchdog should spawn children with."""
+        ...
+
+    # -- capability reporting ----------------------------------------------
+
+    def capability_probes(self) -> dict[str, Any]:
+        """What this host can do, keyed by `agent_platform.caps.CAPABILITIES`.
+
+        Every backend answers for every name: a capability it does not
+        implement is `unsupported` with a reason, never absent. That is what
+        keeps `UNAVAILABLE:` messages specific instead of generic.
+        """
         ...

@@ -370,6 +370,182 @@ class Backend:
         """The handle text `list_windows` prints, byte-identical to the original."""
         return f"0x{win._hWnd:08X}"
 
+    def window_geometry_of(self, win: Any) -> Any:
+        """pygetwindow's own rectangle, unchanged from before the seam."""
+        from .base import WindowGeometry
+
+        try:
+            return WindowGeometry(
+                x=int(win.left), y=int(win.top), width=int(win.width), height=int(win.height)
+            )
+        except (AttributeError, TypeError, ValueError) as exc:
+            return Unavailable("window.geometry", f"the window has no readable geometry: {exc}")
+
+    def focus_window(self, win: Any) -> Any:
+        """Restore if minimised, then activate -- the original behaviour."""
+        from .base import Unavailable as _Unavailable
+
+        try:
+            if win.isMinimized:
+                win.restore()
+            win.activate()
+        except Exception as exc:
+            return _Unavailable("window.focus", f"could not activate {win.title!r}: {exc}")
+        return f"focused: {win.title}"
+
+    def close_window(self, win: Any) -> Any:
+        from .base import Unavailable as _Unavailable
+
+        try:
+            win.close()
+        except Exception as exc:
+            return _Unavailable("window.close", f"could not close {win.title!r}: {exc}")
+        return f"closed: {win.title}"
+
+    def move_resize_window(
+        self, win: Any, x: int | None, y: int | None, width: int | None, height: int | None
+    ) -> Any:
+        """Move/resize through pygetwindow, keeping the original call shape."""
+        from .base import Unavailable as _Unavailable
+
+        try:
+            if win.isMinimized or win.isMaximized:
+                win.restore()
+            if x is not None or y is not None:
+                win.moveTo(
+                    int(x if x is not None else win.left),
+                    int(y if y is not None else win.top),
+                )
+            if width is not None or height is not None:
+                win.resizeTo(
+                    int(width if width is not None else win.width),
+                    int(height if height is not None else win.height),
+                )
+        except Exception as exc:
+            return _Unavailable("window.geometry", f"could not move {win.title!r}: {exc}")
+        geometry = self.window_geometry_of(win)
+        if isinstance(geometry, Unavailable):
+            return f"OK: {win.title!r} moved; the new geometry could not be read back"
+        return (
+            f"OK: {win.title!r} -> pos=({geometry.x},{geometry.y}) "
+            f"size={geometry.width}x{geometry.height}"
+        )
+
+    def set_window_state(self, win: Any, state: str) -> Any:
+        """The original snap/max/min logic, unchanged for Windows."""
+        from .base import Unavailable as _Unavailable
+
+        size = self.screen_size()
+        if isinstance(size, _Unavailable):
+            return size
+        w, h = size
+        try:
+            if state == "minimize":
+                win.minimize()
+            elif state == "maximize":
+                win.maximize()
+            elif state == "restore":
+                win.restore()
+            elif state == "snap_left":
+                win.restore()
+                win.moveTo(0, 0)
+                win.resizeTo(w // 2, h - 40)
+            elif state == "snap_right":
+                win.restore()
+                win.moveTo(w // 2, 0)
+                win.resizeTo(w // 2, h - 40)
+            else:
+                return _Unavailable("window.state", f"unknown window state {state!r}")
+        except Exception as exc:
+            return _Unavailable("window.state", f"could not set {win.title!r} to {state}: {exc}")
+        return f"OK: set {win.title!r} -> {state}"
+
+    # -- capability reporting ----------------------------------------------
+
+    def capability_probes(self) -> dict[str, Any]:
+        """Windows is the reference platform, so most things are simply there.
+
+        The two that can genuinely be missing are the GUI libraries (no
+        pygetwindow/pyautogui in the venv) and toast notifications (no
+        windows-toasts package). Both are reported, never assumed.
+        """
+        from .caps import Capability, State
+
+        probes: dict[str, Any] = {}
+
+        try:
+            gui_libs.pygetwindow()
+            gui_libs.pyautogui()
+            gui_ok = True
+            gui_reason = ""
+        except RuntimeError as exc:
+            gui_ok = False
+            gui_reason = str(exc)
+
+        if gui_ok:
+            available = Capability("", State.AVAILABLE, "pygetwindow and pyautogui are importable.")
+            for name in (
+                "screen.capture", "screen.monitors", "mouse.move", "mouse.click",
+                "mouse.drag", "mouse.scroll", "keyboard.type", "keyboard.press",
+                "window.list", "window.focus", "window.close", "window.geometry",
+                "window.state", "clipboard.get", "clipboard.set", "clipboard.image",
+            ):
+                probes[name] = available
+            probes["power.lock"] = Capability("", State.AVAILABLE, "The workstation can be locked natively.")
+        else:
+            blocked = Capability(
+                "", State.NEEDS_PACKAGE, gui_reason,
+                "Install the Windows extras: pip install -r requirements.txt",
+            )
+            for name in (
+                "screen.capture", "screen.monitors", "mouse.move", "mouse.click",
+                "mouse.drag", "mouse.scroll", "keyboard.type", "keyboard.press",
+                "window.list", "window.focus", "window.close", "window.geometry",
+                "window.state",
+            ):
+                probes[name] = blocked
+            probes["clipboard.get"] = Capability(
+                "", State.AVAILABLE, "pyperclip is a hard dependency."
+            )
+            probes["clipboard.set"] = probes["clipboard.get"]
+            probes["clipboard.image"] = Capability(
+                "", State.NEEDS_PACKAGE, "Clipboard images need Pillow plus win32clipboard.",
+                "pip install pillow pywin32",
+            )
+            probes["power.lock"] = Capability(
+                "", State.AVAILABLE, "LockWorkStation needs no extra package."
+            )
+
+        probes["system.metrics"] = Capability("", State.AVAILABLE, "psutil plus Windows counters.")
+        probes["power.battery"] = Capability("", State.AVAILABLE, "psutil reports battery status.")
+
+        import importlib.util as _ilu
+
+        toast_installed = any(
+            _ilu.find_spec(mod) is not None for mod in ("windows_toasts", "win10toast")
+        )
+        if toast_installed:
+            probes["notification.desktop"] = Capability(
+                "", State.AVAILABLE, "A toast library is installed."
+            )
+        else:
+            probes["notification.desktop"] = Capability(
+                "", State.NEEDS_PACKAGE,
+                "No toast library is installed.",
+                "pip install windows-toasts, or set features.notifications.provider to ntfy.",
+            )
+
+        probes["power.prevent_sleep"] = Capability("", State.AVAILABLE, "SetThreadExecutionState.")
+        probes["power.volume"] = Capability("", State.AVAILABLE, "Core Audio via pycaw.")
+        probes["autostart"] = Capability("", State.AVAILABLE, "A Startup shortcut can be written.")
+
+        from .caps import Capability as _Cap
+
+        return {
+            name: _Cap(name, cap.state, cap.reason, cap.remediation)
+            for name, cap in probes.items()
+        }
+
     # -- clipboard ---------------------------------------------------------
 
     def clipboard_get(self) -> str | Unavailable:

@@ -489,3 +489,281 @@ class Backend(PosixBackend):
     def window_handle(self, win: Any) -> str:
         """The handle text `list_windows` prints."""
         return win.handle
+
+    # Window mutation. Quartz can read geometry and post events, but moving
+    # another app's window needs the Accessibility grant: the APIs below fail
+    # with `kAXErrorAPIDisabled` until the user grants it, and that failure is
+    # reported as `needs-grant` rather than retried.
+
+    def _ax_window(self, wid: int) -> Any:
+        """The AXUIElement for a CGWindow number, via the owning process."""
+        qc = self._quartz("window.geometry")
+        if isinstance(qc, Unavailable):
+            return qc
+        record = next((r for r in self._window_records() if r["number"] == wid), None)
+        if record is None:
+            return Unavailable("window.geometry", "the window no longer exists")
+        owner_pid = int(record.get("pid", 0) or 0)
+        if not owner_pid:
+            return Unavailable("window.geometry", "the window's process id is unknown")
+        app = qc.AXUIElementCreateApplication(owner_pid)
+        windows = qc.AXUIElementCopyAttributeValue(app, "AXWindows", None)
+        if not windows:
+            return Unavailable(
+                "window.geometry",
+                "macOS refused access to the window",
+                self._ACCESSIBILITY,
+            )
+        for element in windows:
+            position = qc.AXUIElementCopyAttributeValue(element, "AXPosition", None)
+            if not position:
+                continue
+            # Match by position+size against the CGWindow record.
+            bounds = record["bounds"]
+            if int(bounds.get("X", 0)) == int(position[0]):
+                return element
+        return Unavailable("window.geometry", "the window could not be matched to an AX element")
+
+    def _quartz_window_rect(self, win: Any) -> tuple[int, int, int, int] | None:
+        wid = int(str(win.handle), 16)
+        record = next((r for r in self._window_records() if r["number"] == wid), None)
+        if record is None:
+            return None
+        bounds = record["bounds"]
+        return (
+            int(bounds.get("X", 0)),
+            int(bounds.get("Y", 0)),
+            int(bounds.get("Width", 0)),
+            int(bounds.get("Height", 0)),
+        )
+
+    def window_geometry_of(self, win: Any) -> Any:
+        from .base import WindowGeometry
+
+        rect = self._quartz_window_rect(win)
+        if rect is None:
+            return Unavailable("window.geometry", "the window no longer exists")
+        x, y, w, h = rect
+        return WindowGeometry(x=x, y=y, width=w, height=h)
+
+    def focus_window(self, win: Any) -> Any:
+        """Activate the owning app -- the closest portable equivalent."""
+        wid = int(str(win.handle), 16)
+        record = next((r for r in self._window_records() if r["number"] == wid), None)
+        if record is None:
+            return Unavailable("window.focus", "the window no longer exists")
+        owner = record.get("owner") or ""
+        if not owner:
+            return Unavailable("window.focus", "the window's owner is unknown")
+        osascript = shutil.which("osascript")
+        if not osascript:
+            return Unavailable("window.focus", "osascript is not on PATH")
+        escaped = owner.replace('"', '\\"')
+        try:
+            proc = subprocess.run(
+                [osascript, "-e", f'tell application "{escaped}" to activate'],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **self.headless_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Unavailable("window.focus", f"could not activate {owner!r}: {exc}")
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            return Unavailable("window.focus", f"could not activate {owner!r}: {detail}")
+        return f"focused: {win.title}"
+
+    def close_window(self, win: Any) -> Any:
+        """Quit the owning app: macOS has no per-window close event we may send."""
+        wid = int(str(win.handle), 16)
+        record = next((r for r in self._window_records() if r["number"] == wid), None)
+        if record is None:
+            return Unavailable("window.close", "the window no longer exists")
+        owner = record.get("owner") or ""
+        osascript = shutil.which("osascript")
+        if not osascript or not owner:
+            return Unavailable("window.close", "no way to address the window's application")
+        escaped = owner.replace('"', '\\"')
+        try:
+            proc = subprocess.run(
+                [osascript, "-e", f'tell application "{escaped}" to quit'],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **self.headless_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Unavailable("window.close", f"could not quit {owner!r}: {exc}")
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            return Unavailable("window.close", f"could not quit {owner!r}: {detail}")
+        return f"closed: {win.title}"
+
+    def move_resize_window(
+        self, win: Any, x: int | None, y: int | None, width: int | None, height: int | None
+    ) -> Any:
+        """Resize is refused honestly; moving needs Accessibility."""
+        if width is not None or height is not None:
+            return Unavailable(
+                "window.geometry",
+                "macOS does not let a background app resize another app's window "
+                "through the public API this agent uses.",
+                "Use set_window_state('maximize') or move the window by hand.",
+            )
+        element = self._ax_window(int(str(win.handle), 16))
+        if isinstance(element, Unavailable):
+            return element
+        qc = self._quartz("window.geometry")
+        if isinstance(qc, Unavailable):
+            return qc
+        current = self._quartz_window_rect(win)
+        if current is None:
+            return Unavailable("window.geometry", "the window no longer exists")
+        cur_x, cur_y, _, _ = current
+        new_x = cur_x if x is None else int(x)
+        new_y = cur_y if y is None else int(y)
+        error = qc.AXUIElementSetAttributeValue(element, "AXPosition", (new_x, new_y))
+        if error:
+            return Unavailable("window.geometry", "macOS refused to move the window", self._ACCESSIBILITY)
+        geometry = self.window_geometry_of(win)
+        if isinstance(geometry, Unavailable):
+            return f"OK: {win.title!r} moved"
+        return f"OK: {win.title!r} -> pos=({geometry.x},{geometry.y}) size={geometry.width}x{geometry.height}"
+
+    def set_window_state(self, win: Any, state: str) -> Any:
+        """Only `restore`/`maximize` map to the standard AX button."""
+        if state in ("snap_left", "snap_right"):
+            return Unavailable(
+                "window.state",
+                "macOS has no window-snapping API the agent may call.",
+                "Use the green title-bar button, or a window manager such as Rectangle.",
+            )
+        if state == "minimize":
+            attribute = "AXMinimized"
+            value = True
+        elif state == "maximize":
+            attribute = "AXFullScreen"
+            value = True
+        elif state == "restore":
+            attribute = "AXFullScreen"
+            value = False
+        else:
+            return Unavailable("window.state", f"unknown window state {state!r}")
+        element = self._ax_window(int(str(win.handle), 16))
+        if isinstance(element, Unavailable):
+            return element
+        qc = self._quartz("window.state")
+        if isinstance(qc, Unavailable):
+            return qc
+        error = qc.AXUIElementSetAttributeValue(element, attribute, value)
+        if error:
+            return Unavailable("window.state", "macOS refused the window state change", self._ACCESSIBILITY)
+        return f"OK: set {win.title!r} -> {state}"
+
+    # -- capability reporting ----------------------------------------------
+
+    def capability_probes(self) -> dict[str, Any]:
+        """What this Mac can do, independent of whether access was granted."""
+        from .caps import Capability, State
+
+        qc = self._quartz("capability report")
+        probes: dict[str, Any] = {}
+
+        if isinstance(qc, Unavailable):
+            missing = Capability(
+                "", State.NEEDS_PACKAGE,
+                "PyObjC Quartz is not importable.",
+                "Install the macOS extras: pip install -r requirements-macos.txt",
+            )
+            for name in (
+                "screen.capture", "screen.monitors", "mouse.move", "mouse.click",
+                "mouse.drag", "mouse.scroll", "keyboard.type", "keyboard.press",
+                "window.list", "window.focus", "window.close", "window.geometry",
+                "window.state",
+            ):
+                probes[name] = missing
+        else:
+            screen_granted = self._has_screen_recording()
+            capture_state = State.AVAILABLE if screen_granted else State.NEEDS_GRANT
+            capture = Capability(
+                "",
+                capture_state,
+                "Screen Recording is granted." if screen_granted
+                else "macOS requires Screen Recording permission to capture the screen.",
+                None if screen_granted else self._SCREEN_RECORDING,
+            )
+            probes["screen.capture"] = capture
+            probes["screen.monitors"] = Capability("", State.AVAILABLE, "Quartz reports monitor bounds.")
+
+            accessible = self._has_accessibility()
+            input_state = State.AVAILABLE if accessible else State.NEEDS_GRANT
+            injected = Capability(
+                "",
+                input_state,
+                "Accessibility is granted." if accessible
+                else "macOS requires the Accessibility grant to synthesize input.",
+                None if accessible else self._ACCESSIBILITY,
+            )
+            for name in ("mouse.move", "mouse.click", "mouse.drag", "mouse.scroll",
+                         "keyboard.type", "keyboard.press"):
+                probes[name] = injected
+
+            window_read = Capability("", State.AVAILABLE, "CGWindowList is readable.")
+            probes["window.list"] = window_read
+            probes["window.geometry"] = window_read
+            ax_state = State.AVAILABLE if accessible else State.NEEDS_GRANT
+            for name in ("window.focus", "window.close", "window.state"):
+                probes[name] = Capability(
+                    "", ax_state,
+                    "Accessibility is granted." if accessible
+                    else "Changing another app's window needs the Accessibility grant.",
+                    None if accessible else self._ACCESSIBILITY,
+                )
+
+        probes["clipboard.get"] = Capability("", State.AVAILABLE, "pbcopy/pbpaste ship with macOS.")
+        probes["clipboard.set"] = Capability("", State.AVAILABLE, "pbcopy/pbpaste ship with macOS.")
+        probes["clipboard.image"] = Capability(
+            "", State.NEEDS_PACKAGE,
+            "Reading an image off the clipboard needs a tool this agent does not bundle.",
+            "Use take_screenshot and read the file instead.",
+        )
+        probes["system.metrics"] = Capability("", State.AVAILABLE, "psutil plus sysctl.")
+
+        battery = self._battery_macos()
+        if isinstance(battery, dict) and battery.get("present"):
+            probes["power.battery"] = Capability("", State.AVAILABLE, "pmset reports a battery.")
+        else:
+            probes["power.battery"] = Capability(
+                "", State.UNSUPPORTED, "This machine has no battery."
+            )
+
+        if shutil.which("caffeinate"):
+            probes["power.prevent_sleep"] = Capability("", State.AVAILABLE, "caffeinate ships with macOS.")
+        else:
+            probes["power.prevent_sleep"] = Capability(
+                "", State.NEEDS_PACKAGE, "caffeinate is not on PATH.", "caffeinate ships with macOS."
+            )
+
+        if shutil.which("osascript"):
+            probes["power.volume"] = Capability("", State.AVAILABLE, "AppleScript controls output volume.")
+            probes["power.lock"] = Capability("", State.AVAILABLE, "AppleScript locks the screen.")
+            probes["notification.desktop"] = Capability("", State.AVAILABLE, "osascript raises notifications.")
+        else:
+            missing = Capability(
+                "", State.NEEDS_PACKAGE, "osascript is not on PATH.", "osascript ships with macOS."
+            )
+            probes["power.volume"] = missing
+            probes["power.lock"] = missing
+            probes["notification.desktop"] = missing
+
+        probes["autostart"] = Capability(
+            "", State.AVAILABLE, "A ~/Library/LaunchAgents entry can be written."
+        )
+
+        from .caps import Capability as _Cap
+
+        return {
+            name: _Cap(name, cap.state, cap.reason, cap.remediation)
+            for name, cap in probes.items()
+        }

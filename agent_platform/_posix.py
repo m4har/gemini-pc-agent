@@ -16,6 +16,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Sequence
@@ -132,14 +133,167 @@ class PosixBackend:
 
     # -- clipboard ---------------------------------------------------------
 
+    # Which command copies text *out* of a clipboard, in preference order.
+    _CLIP_READERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("xclip", ("-selection", "clipboard", "-o")),
+        ("xsel", ("--clipboard", "--output")),
+        ("wl-paste", ("--no-newline",)),
+    )
+    # Which command puts text *in*, in preference order. Both tools read the
+    # text from stdin; wl-copy takes it as an argument on some versions and
+    # from stdin on all of them, so stdin is the only safe assumption.
+    _CLIP_WRITERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("xclip", ("-selection", "clipboard", "-i")),
+        ("xsel", ("--clipboard", "--input")),
+        ("wl-copy", ()),
+    )
+
+    def _clipboard_reader(self) -> tuple[str, list[str]] | None:
+        for name, argv in self._CLIP_READERS:
+            found = shutil.which(name)
+            if found:
+                return found, list(argv)
+        return None
+
+    def _clipboard_writer(self) -> tuple[str, list[str]] | None:
+        for name, argv in self._CLIP_WRITERS:
+            found = shutil.which(name)
+            if found:
+                return found, list(argv)
+        return None
+
     def clipboard_get(self) -> Any:
-        return self._unavailable("clipboard.get")
+        """Current clipboard text via xclip/xsel/wl-paste, or Unavailable.
+
+        These tools differ in how they treat a non-text selection: xclip
+        exits non-zero with "target not available", which is honest and is
+        reported as such.
+        """
+        reader = self._clipboard_reader()
+        if reader is None:
+            return self._clipboard_get_via_tk()
+        binary, argv = reader
+        try:
+            proc = subprocess.run(
+                [binary, *argv],
+                capture_output=True,
+                timeout=10,
+                **self.headless_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Unavailable("clipboard.get", f"clipboard read failed: {exc}")
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", "replace").strip()
+            return Unavailable(
+                "clipboard.get",
+                f"clipboard read failed: {detail or f'exit {proc.returncode}'}",
+            )
+        return proc.stdout.decode("utf-8", "replace")
 
     def clipboard_set(self, text: str) -> Any:
-        return self._unavailable("clipboard.set")
+        """Replace the clipboard text, keeping an owner alive afterwards.
+
+        `xclip` and `xsel` fork an owner themselves; when neither is present
+        this spawns `agent_platform._clipowner`, because X11 gives the
+        selection to a *window* and a process that exits takes it with it.
+        """
+        writer = self._clipboard_writer()
+        if writer is not None:
+            binary, argv = writer
+            try:
+                proc = subprocess.run(
+                    [binary, *argv],
+                    input=text.encode("utf-8"),
+                    capture_output=True,
+                    timeout=10,
+                    **self.headless_kwargs(),
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return Unavailable("clipboard.set", f"clipboard write failed: {exc}")
+            if proc.returncode != 0:
+                detail = proc.stderr.decode("utf-8", "replace").strip()
+                return Unavailable(
+                    "clipboard.set",
+                    f"clipboard write failed: {detail or f'exit {proc.returncode}'}",
+                )
+            return None
+        return self._clipboard_set_via_owner(text)
+
+    def _clipboard_get_via_tk(self) -> Any:
+        """Read the selection through Tk when no CLI reader exists.
+
+        X11 hands the selection to whichever window owns it, and Tk can ask
+        for it directly. That makes reads work on a bare X server where
+        `xclip` is not installed — which is the common case on a fresh
+        machine, not an exotic one.
+        """
+        try:
+            import tkinter
+        except ImportError:
+            return self._unavailable_with_remediation(
+                "clipboard.get",
+                "No clipboard tool is installed and tkinter is missing, "
+                "so the selection cannot be read.",
+                self._clipboard_hint(),
+            )
+        try:
+            root = tkinter.Tk()
+        except tkinter.TclError as exc:
+            return Unavailable("clipboard.get", f"cannot open a display: {exc}")
+        try:
+            root.withdraw()
+            return str(root.clipboard_get())
+        except tkinter.TclError as exc:
+            # An empty or non-text selection raises; it is not a crash.
+            return Unavailable("clipboard.get", f"the selection holds no text: {exc}")
+        finally:
+            try:
+                root.destroy()
+            except tkinter.TclError:
+                pass
+
+    def _clipboard_set_via_owner(self, text: str) -> Any:
+        """Hold the selection with a detached helper when no CLI tool exists."""
+        try:
+            import tkinter  # noqa: F401  (availability probe only)
+        except ImportError:
+            return self._unavailable_with_remediation(
+                "clipboard.set",
+                "No clipboard tool is installed and tkinter is missing, "
+                "so the selection cannot be owned.",
+                self._clipboard_hint(),
+            )
+        try:
+            subprocess.Popen(
+                [sys.executable, "-m", "agent_platform._clipowner", text],
+                cwd=str(Path(__file__).resolve().parent.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **self.detached_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Unavailable("clipboard.set", f"clipboard helper failed to start: {exc}")
+        # The helper needs a moment to take ownership before a reader asks.
+        time.sleep(0.3)
+        return None
+
+    def _clipboard_hint(self) -> str:
+        if self.name == "macos":
+            return "pbcopy/pbpaste ship with macOS; this host has neither on PATH."
+        return (
+            "Install xclip (Debian/Ubuntu: apt install xclip) or "
+            "xsel (Fedora: dnf install xsel), or wl-clipboard on Wayland."
+        )
 
     def clipboard_image(self) -> Any:
-        return self._unavailable("clipboard.image")
+        """Clipboard images need an image-aware tool; none is assumed here."""
+        return self._unavailable_with_remediation(
+            "clipboard.image",
+            "Reading an image off the clipboard needs xclip with a target "
+            "negotiation that this host does not have configured.",
+            "Use take_screenshot and read the file instead.",
+        )
 
     # -- shell / processes -------------------------------------------------
 
@@ -338,27 +492,333 @@ class PosixBackend:
     # -- power -------------------------------------------------------------
 
     def battery_state(self) -> Any:
-        return self._unavailable("power.battery")
+        """Battery level from sysfs (Linux) or `pmset` (macOS).
+
+        A desktop with no battery is not an error: it answers with `present:
+        False` so the tool can say "no battery" instead of failing.
+        """
+        if self.name == "macos":
+            return self._battery_macos()
+        return self._battery_sysfs()
+
+    def _battery_sysfs(self) -> Any:
+        from pathlib import Path as _Path
+
+        base = _Path("/sys/class/power_supply")
+        if not base.is_dir():
+            return {"present": False, "reason": "this host has no power supply entries"}
+        for entry in sorted(base.iterdir()):
+            try:
+                kind = (entry / "type").read_text().strip().lower()
+            except OSError:
+                continue
+            if kind != "battery":
+                continue
+            try:
+                capacity = int((entry / "capacity").read_text().strip())
+            except (OSError, ValueError):
+                continue
+            status = "unknown"
+            try:
+                status = (entry / "status").read_text().strip().lower()
+            except OSError:
+                pass
+            plugged: bool | None = None
+            for supply in sorted(base.iterdir()):
+                try:
+                    if (supply / "type").read_text().strip().lower() != "mains":
+                        continue
+                    plugged = (supply / "online").read_text().strip() == "1"
+                    break
+                except OSError:
+                    continue
+            return {
+                "present": True,
+                "percent": capacity,
+                "plugged_in": plugged,
+                "state": status,
+                "source": f"sysfs:{entry.name}",
+            }
+        return {"present": False, "reason": "no battery reported by sysfs"}
+
+    def _battery_macos(self) -> Any:
+        pmset = shutil.which("pmset")
+        if not pmset:
+            return {"present": False, "reason": "pmset is not on PATH"}
+        try:
+            proc = subprocess.run(
+                [pmset, "-g", "batt"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **self.headless_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Unavailable("power.battery", f"pmset failed: {exc}")
+        text = proc.stdout or ""
+        percent = None
+        for token in text.replace(";", " ").split():
+            if token.endswith("%"):
+                try:
+                    percent = int(token.rstrip("%"))
+                    break
+                except ValueError:
+                    continue
+        if percent is None:
+            return {"present": False, "reason": "pmset reported no battery"}
+        return {
+            "present": True,
+            "percent": percent,
+            "plugged_in": "AC Power" in text,
+            "state": "charging" if "charging" in text else "discharging",
+            "source": "pmset",
+        }
 
     def prevent_sleep(self, enabled: bool, keep_display_on: bool) -> Any:
-        return self._unavailable("power.prevent_sleep")
+        """Hold a sleep inhibitor, or release the one this process holds.
+
+        `systemd-inhibit` and `caffeinate` are both one-shot wrappers that keep
+        sleeping only while *they* run, so the inhibitor is a child process we
+        keep the handle to rather than a system-wide toggle.
+        """
+        if enabled:
+            return self._acquire_sleep_inhibitor(keep_display_on)
+        return self._release_sleep_inhibitor()
+
+    def _acquire_sleep_inhibitor(self, keep_display_on: bool) -> Any:
+        existing = getattr(self, "_inhibitor", None)
+        if existing is not None and existing.poll() is None:
+            return f"sleep already inhibited (pid={existing.pid})"
+
+        if self.name == "macos":
+            caffeinate = shutil.which("caffeinate")
+            if not caffeinate:
+                return self._unavailable_with_remediation(
+                    "power.prevent_sleep",
+                    "caffeinate is not on PATH.",
+                    "caffeinate ships with macOS; check PATH.",
+                )
+            argv = [caffeinate, "-d"]
+            if keep_display_on:
+                argv.append("-u")
+            argv.extend(["sleep", "86400"])
+        else:
+            inhibitor = shutil.which("systemd-inhibit")
+            if inhibitor is None:
+                return self._unavailable_with_remediation(
+                    "power.prevent_sleep",
+                    "systemd-inhibit is not installed, so nothing can hold a sleep lock.",
+                    "Install systemd (most distributions ship it) or use "
+                    "`caffeinate`-style tooling.",
+                )
+            argv = [
+                inhibitor,
+                "--what=idle:sleep",
+                "--who=gemini-pc-agent",
+                "--why=the agent is running a task",
+                "sleep",
+                "86400",
+            ]
+            if keep_display_on:
+                argv[1] = "--what=idle:sleep:handle-lid-switch"
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **self.detached_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Unavailable("power.prevent_sleep", f"could not start the inhibitor: {exc}")
+        self._inhibitor = proc
+        display_note = ", display kept on" if keep_display_on else ""
+        return f"sleep inhibited via {argv[0]} (pid={proc.pid}{display_note})"
+
+    def _release_sleep_inhibitor(self) -> Any:
+        proc = getattr(self, "_inhibitor", None)
+        if proc is None or proc.poll() is not None:
+            self._inhibitor = None
+            return "no sleep inhibitor was held by this process"
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        self._inhibitor = None
+        return "sleep inhibitor released"
 
     def set_volume(self, action: str, steps: int) -> Any:
-        return self._unavailable("power.volume")
+        """Volume through whichever mixer the host actually has."""
+        command = self._volume_command(action, steps)
+        if command is None:
+            return self._unavailable_with_remediation(
+                "power.volume",
+                "No mixer command is available (looked for pactl, wpctl, amixer, osascript).",
+                "Install PulseAudio/PipeWire (pactl), WirePlumber (wpctl), "
+                "or ALSA (amixer).",
+            )
+        try:
+            proc = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **self.headless_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Unavailable("power.volume", f"volume command failed: {exc}")
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+            return Unavailable("power.volume", f"volume command failed: {detail}")
+        return f"{action} applied via {command[0]}"
+
+    def _volume_command(self, action: str, steps: int) -> list[str] | None:
+        """argv for a volume action, in the order the host would prefer."""
+        step = max(1, min(int(steps), 50))
+        if self.name == "macos":
+            osascript = shutil.which("osascript")
+            if not osascript:
+                return None
+            if action in ("up", "down"):
+                delta = step if action == "up" else -step
+                return [
+                    osascript,
+                    "-e",
+                    f"set volume output volume ((output volume of (get volume settings)) + {delta})",
+                ]
+            if action == "mute":
+                return [osascript, "-e", "set volume output muted true"]
+            if action == "unmute":
+                return [osascript, "-e", "set volume output muted false"]
+            return None
+
+        pactl = shutil.which("pactl")
+        wpctl = shutil.which("wpctl")
+        amixer = shutil.which("amixer")
+        if pactl:
+            if action in ("up", "down"):
+                sign = "+" if action == "up" else "-"
+                return [pactl, "set-sink-volume", "@DEFAULT_SINK@", f"{sign}{step}%"]
+            if action == "mute":
+                return [pactl, "set-sink-mute", "@DEFAULT_SINK@", "1"]
+            if action == "unmute":
+                return [pactl, "set-sink-mute", "@DEFAULT_SINK@", "0"]
+        if wpctl:
+            if action in ("up", "down"):
+                # wpctl spells a relative change as `5%+` / `5%-`, not `+0.05`.
+                sign = "+" if action == "up" else "-"
+                return [wpctl, "set-volume", "@DEFAULT_AUDIO_SINK@", f"{step}%{sign}"]
+            if action == "mute":
+                return [wpctl, "set-mute", "@DEFAULT_AUDIO_SINK@", "1"]
+            if action == "unmute":
+                return [wpctl, "set-mute", "@DEFAULT_AUDIO_SINK@", "0"]
+        if amixer:
+            if action in ("up", "down"):
+                sign = "+" if action == "up" else "-"
+                return [amixer, "-q", "sset", "Master", f"{step}%{sign}"]
+            if action == "mute":
+                return [amixer, "-q", "sset", "Master", "mute"]
+            if action == "unmute":
+                return [amixer, "-q", "sset", "Master", "unmute"]
+        return None
 
     def lock_screen(self) -> Any:
-        return self._unavailable("power.lock")
+        """Lock via the session's own locker, refusing to guess."""
+        failures: list[str] = []
+        for binary, argv in self._locker_candidates():
+            found = shutil.which(binary)
+            if not found:
+                continue
+            try:
+                proc = subprocess.run(
+                    [found, *argv],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    **self.headless_kwargs(),
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                failures.append(f"{binary}: {exc}")
+                continue
+            if proc.returncode == 0:
+                return f"screen locked via {binary}"
+            detail = (proc.stderr or proc.stdout or "").strip()
+            failures.append(f"{binary}: {detail or f'exit {proc.returncode}'}")
+        if failures:
+            return Unavailable(
+                "power.lock",
+                "No installed screen locker would lock this session: " + "; ".join(failures),
+            )
+        return self._unavailable_with_remediation(
+            "power.lock",
+            "No screen locker is installed.",
+            "Install one for your desktop: loginctl (systemd), "
+            "gnome-screensaver-command, xdg-screensaver, swaylock, or i3lock.",
+        )
+
+    def _locker_candidates(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        if self.name == "macos":
+            return (
+                ("osascript", ("-e", 'tell application "System Events" to keystroke "q" using {control down, command down}')),
+            )
+        return (
+            ("loginctl", ("lock-session",)),
+            ("xdg-screensaver", ("lock",)),
+            ("gnome-screensaver-command", ("-l",)),
+            ("swaylock", ()),
+            ("i3lock", ()),
+            ("xscreensaver-command", ("-lock",)),
+        )
 
     # -- autostart ---------------------------------------------------------
 
     def autostart_path(self) -> Any:
-        return self._unavailable("autostart.path")
+        """Where the autostart entry lives on this host."""
+        if self.name == "macos":
+            return str(_macos_launch_agent_path())
+        return str(_linux_autostart_path())
 
     def autostart_enabled(self) -> Any:
-        return self._unavailable("autostart.enabled")
+        path = self.autostart_path()
+        if isinstance(path, Unavailable):
+            return path
+        from pathlib import Path as _Path
+
+        return _Path(path).exists()
 
     def set_autostart(self, enabled: bool) -> Any:
-        return self._unavailable("autostart.set")
+        """Install or remove the autostart entry, reporting what it wrote."""
+        from pathlib import Path as _Path
+
+        path_text = self.autostart_path()
+        if isinstance(path_text, Unavailable):
+            return path_text
+        path = _Path(path_text)
+        if not enabled:
+            if path.exists():
+                try:
+                    path.unlink()
+                except OSError as exc:
+                    return Unavailable("autostart.set", f"could not remove {path}: {exc}")
+                return f"autostart removed: {path}"
+            return f"autostart was not installed: {path}"
+        content = self._autostart_content()
+        if isinstance(content, Unavailable):
+            return content
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            return Unavailable("autostart.set", f"could not write {path}: {exc}")
+        return f"autostart installed: {path}"
+
+    def _autostart_content(self) -> Any:
+        """The launcher file body for this host."""
+        root = Path(__file__).resolve().parent.parent
+        if self.name == "macos":
+            return _macos_launch_agent_body(root)
+        return _linux_desktop_entry_body(root)
 
     # -- notification ------------------------------------------------------
 
@@ -428,3 +888,58 @@ class PosixBackend:
     def venv_python(self) -> str:
         base = Path(__file__).resolve().parent.parent
         return str(base / ".venv" / "bin" / "python")
+
+
+def _linux_autostart_path():
+    """The freedesktop autostart entry: honours XDG_CONFIG_HOME."""
+    from pathlib import Path as _Path
+
+    config_home = os.environ.get("XDG_CONFIG_HOME") or str(_Path.home() / ".config")
+    return _Path(config_home) / "autostart" / "gemini-pc-agent.desktop"
+
+
+def _linux_desktop_entry_body(root) -> str:
+    """A `.desktop` entry that runs the POSIX launcher, not a hardcoded python."""
+    launcher = root / "start.sh"
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Gemini PC Agent\n"
+        "Comment=Control this PC from Gemini Web\n"
+        f"Exec={launcher}\n"
+        f"Path={root}\n"
+        "Terminal=false\n"
+        "X-GNOME-Autostart-enabled=true\n"
+    )
+
+
+def _macos_launch_agent_path():
+    """`~/Library/LaunchAgents` is where a per-user agent belongs."""
+    from pathlib import Path as _Path
+
+    return _Path.home() / "Library" / "LaunchAgents" / "com.geminipcagent.agent.plist"
+
+
+def _macos_launch_agent_body(root) -> str:
+    """A LaunchAgent plist that runs the POSIX launcher at login."""
+    launcher = root / "start.sh"
+    log_dir = root / "logs"
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0">\n'
+        "<dict>\n"
+        "  <key>Label</key><string>com.geminipcagent.agent</string>\n"
+        "  <key>ProgramArguments</key>\n"
+        "  <array>\n"
+        f"    <string>{launcher}</string>\n"
+        "  </array>\n"
+        f"  <key>WorkingDirectory</key><string>{root}</string>\n"
+        "  <key>RunAtLoad</key><true/>\n"
+        "  <key>KeepAlive</key><false/>\n"
+        f"  <key>StandardOutPath</key><string>{log_dir / 'launchd.out.log'}</string>\n"
+        f"  <key>StandardErrorPath</key><string>{log_dir / 'launchd.err.log'}</string>\n"
+        "</dict>\n"
+        "</plist>\n"
+    )

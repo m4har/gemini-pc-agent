@@ -115,99 +115,165 @@ From here you can toggle **Autostart (ON/OFF)**, set **Access Scope** (`Full` / 
 
 ### Prerequisites
 - **macOS 13 or newer**
-- **Python 3.11 – 3.14** (`python3 --version`; install from python.org if it is older)
-- **Xcode Command Line Tools** — `xcode-select --install` (needed to build a few wheels)
+- **Python 3.10 or newer** (`python3 --version`, or `brew install python@3.12`)
+- **Xcode Command Line Tools** — `xcode-select --install` (a few wheels need a compiler)
 
-### 1. Install
+### 1. Run setup
 ```bash
-git clone https://github.com/AmajinXLab/gemini-pc-agent.git
+git clone https://github.com/m4har/gemini-pc-agent.git
 cd gemini-pc-agent
-
-python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt -r requirements-macos.txt
+./setup.sh
 ```
-`requirements.txt` holds the portable packages; `requirements-macos.txt` adds the PyObjC frameworks (`pyobjc-framework-Quartz`, `pyobjc-framework-ApplicationServices`) that the macOS GUI backend calls. Without them the server still boots and every non-GUI tool works — the GUI tools answer `UNAVAILABLE:` with the exact install line.
+`setup.sh` creates `.venv`, installs `requirements.txt` plus `requirements-macos.txt`, writes `config.json` and both token files if they are missing, then verifies that `mcp` imports and is still the 1.x line. It never deletes an existing venv or overwrites an existing `config.json`; use `./setup.sh --reinstall` to rebuild the venv from scratch.
 
-### 2. Generate the tokens
-```bash
-.venv/bin/python -c "import secrets,pathlib; pathlib.Path('secret-token.txt').write_text(secrets.token_urlsafe(32))"
-.venv/bin/python -c "import secrets,pathlib; pathlib.Path('admin-token.txt').write_text(secrets.token_urlsafe(32))"
-chmod 600 secret-token.txt admin-token.txt
-cp config.example.json config.json
-```
-Never commit `secret-token.txt`, `admin-token.txt`, `admin-totp.txt`, or `config.json` — they are already in `.gitignore`.
+`requirements-macos.txt` adds the PyObjC frameworks (`pyobjc-framework-Quartz`, `pyobjc-framework-ApplicationServices`) the GUI backend calls. If pip could not install them the server still boots and every non-GUI tool works — the GUI tools answer `UNAVAILABLE:` naming the install line.
 
-### 3. Grant the two permissions
+### 2. Grant the two permissions
 macOS will not let any process read the screen or synthesize input without explicit consent. Both are one-time, per-app, and cannot be granted from code:
 
 1. **Screen Recording** — System Settings → Privacy & Security → **Screen Recording** → enable your terminal (or the Python binary running the agent). Restart the terminal afterwards.
 2. **Accessibility** — System Settings → Privacy & Security → **Accessibility** → enable the same app.
 
-Skipping these is not fatal: `take_screenshot` and the mouse/keyboard tools answer `UNAVAILABLE:` naming the exact Settings pane instead of pretending to work.
+Skipping these is not fatal: `take_screenshot` and the mouse/keyboard tools answer `UNAVAILABLE:` naming the exact Settings pane instead of pretending to work. The dashboard shows them as `needs-grant` rather than `unsupported`, because a grant is all that is missing.
 
-### 4. Start the agent
+### 3. Start the agent
 ```bash
-.venv/bin/python server.py
+./start.sh                # mode from config.json
+./start.sh --mode cloudflare
+./start.sh --port 8790
 ```
-It listens on `127.0.0.1:8767` (MCP) and the dashboard binds `127.0.0.1:8768` separately. To expose it to Gemini Web:
-```bash
-tailscale funnel --bg 8767     # or: tailscale serve --bg 8767  (tailnet only)
-```
-Your MCP URL is `https://<your-host>.ts.net/<TOKEN>/mcp`, where `<TOKEN>` is the contents of `secret-token.txt`.
+`start.sh` is the POSIX counterpart of `start.ps1` and behaves the same way: `config.json` is the single source of truth, explicit flags win, it refuses to start a second instance, it writes `logs/runtime.json` for the watchdog, and it records `logs/state.json` with the real PIDs.
 
-To run it in the background after you log out of the terminal:
-```bash
-nohup .venv/bin/python server.py > logs/server.out 2>&1 &
+Output:
 ```
-A LaunchAgent-based autostart is not installed by `setup.ps1` (that script is Windows-only); the `nohup` form above is the supported way to keep it running on macOS today.
+===SUMMARY===
+Mode: tailscale
+Watchdog: running  PID=4711
+MCP_Server: running  PID=4713  port=8767
+Admin_UI: running  PID=4714  http://127.0.0.1:8768 (localhost only)
+PublicURL: https://<your-host>.ts.net
+MCP_Endpoint: https://<your-host>.ts.net/<TOKEN>/mcp
+=============
+```
+
+The URL is also copied to the clipboard (via `pbcopy`) and written to `public-url.txt`.
+
+### 4. Autostart
+```bash
+./start.sh --status       # shows Autostart: ON / OFF
+```
+Toggle it in the dashboard's **Settings** tab, or write the LaunchAgent directly:
+```bash
+.venv/bin/python -c "import agent_platform; print(agent_platform.current().set_autostart(True))"
+```
+That writes `~/Library/LaunchAgents/com.geminipcagent.agent.plist` pointing at `start.sh`. Disable with `set_autostart(False)`; the file is removed, nothing else is touched.
+
+### 5. Run from any directory
+Every script resolves its own path, so `~/gemini-pc-agent/start.sh` works from any cwd, and so does a symlink.
 
 ---
 
 ## Quick Start — Linux
 
 ### Prerequisites
-- Any current distribution (tested on Fedora)
-- **Python 3.11 – 3.14** plus the venv module: `sudo dnf install python3-devel` or `sudo apt install python3-venv`
+- Any current distribution (developed and tested on Fedora 44)
+- **Python 3.10 or newer** plus the venv module: `sudo dnf install python3-devel` or `sudo apt install python3-venv`
 - **An X11 desktop session.** Wayland is detected and refused with a clear message — see [Wayland](#wayland) below.
 
 ### 1. System libraries
-The agent drives X11 through `ctypes` against the libraries your desktop already ships, so there is nothing extra to install from PyPI:
+The agent drives X11 through `ctypes` against the libraries your desktop already ships, so nothing extra comes from PyPI:
 - `libX11.so.6` — always present on an X11 desktop
 - `libXtst.so.6` — synthetic input; `sudo dnf install libXtst` / `sudo apt install libxtst6`
-- Optional, for fast non-ASCII typing: `xclip` or `xsel` (`sudo dnf install xclip`)
+- Optional, for a clipboard that survives the agent: `xclip` or `xsel` (`sudo dnf install xclip`). Without it the agent falls back to Tk and its own `_clipowner` daemon, which keeps the selection alive while the agent runs.
 
-### 2. Install
+### 2. Run setup
 ```bash
-git clone https://github.com/AmajinXLab/gemini-pc-agent.git
+git clone https://github.com/m4har/gemini-pc-agent.git
 cd gemini-pc-agent
-
-python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
+./setup.sh
 ```
-No `requirements-linux.txt` is needed: the Linux backend has no third-party dependencies.
+There is no `requirements-linux.txt`: the Linux backend has no third-party dependencies beyond `requirements.txt`. `setup.sh` reports the optional tools it could not find (`notify-send`, `systemd-inhibit`, `wpctl`, `xclip`) and keeps going — those capabilities show up as `needs-package` in the dashboard, with the package name in the remediation column.
 
-### 3. Generate the tokens
+### 3. Start the agent
 ```bash
-.venv/bin/python -c "import secrets,pathlib; pathlib.Path('secret-token.txt').write_text(secrets.token_urlsafe(32))"
-.venv/bin/python -c "import secrets,pathlib; pathlib.Path('admin-token.txt').write_text(secrets.token_urlsafe(32))"
-chmod 600 secret-token.txt admin-token.txt
-cp config.example.json config.json
+./start.sh
+./start.sh --mode tailscale    # public, permanent URL
+./start.sh --mode cloudflare   # temporary quick tunnel
+./start.sh --mode none         # local only
 ```
 
-### 4. Start the agent
+Start it **from inside your graphical login** (a terminal in the session), not from a `systemd --user` unit that runs before the session exists — otherwise `DISPLAY` is unset and the GUI tools correctly report that there is no desktop. `DISPLAY` and `XAUTHORITY` are read from the environment; nothing else needs configuring.
+
+### 4. Autostart
 ```bash
-.venv/bin/python server.py
+.venv/bin/python -c "import agent_platform; print(agent_platform.current().set_autostart(True))"
 ```
-Then expose it: `tailscale funnel --bg 8767` (public) or `tailscale serve --bg 8767` (tailnet only).
+That writes `~/.config/autostart/gemini-pc-agent.desktop` (honouring `XDG_CONFIG_HOME`) with an `Exec=` pointing at `start.sh`. A `systemd --user` unit is deliberately *not* used: it would start outside the graphical session and lose the display. Remove with `set_autostart(False)`.
 
-Because the desktop tools need your session, start the agent **from inside your graphical login** (a terminal window), not from a `systemd --user` unit that starts before the session — otherwise `DISPLAY` is unset and the GUI tools will correctly report that there is no desktop. `DISPLAY` and `XAUTHORITY` are read from the environment; nothing else is configured.
+---
 
-Background form:
+## Web configuration
+
+Everything the agent does is configurable from the dashboard at `http://127.0.0.1:8768` — no file editing needed. The dashboard always binds loopback and always uses `admin-token.txt`, separate from the MCP token.
+
+### Settings tab
+
+Four cards, all writing through `/api/config`:
+
+- **Server** — MCP host and port, the public base URL, and the policy default.
+- **Tunnel** — `tailscale` / `cloudflare` / `none`, plus `expose: public | private` (funnel vs. tailnet-only).
+- **Admin Dashboard** — enable it, set its port, toggle TOTP. The form refuses `admin.port == server.port` and says so; this is the one setting the backend will not accept.
+- **Logging & Default Policy** — audit retention and whether new tools start allowed or denied.
+
+Changes are validated before they are written, and `POST /api/config/reset` restores the defaults. Nothing restarts automatically: the dashboard tells you the change is saved, and the **Runtime & Service** card has the restart button.
+
+### Platform & Capabilities card
+
+This is the honest inventory of the current host, served by `GET /api/platform`:
+
+```json
+{
+  "platform": {
+    "name": "linux", "label": "linux", "family": "linux",
+    "python": "3.14.9", "venv": "/path/.venv/bin/python",
+    "server_port": 8767, "admin_port": 8768,
+    "pid": 4714, "uptime": 812,
+    "autostart_enabled": false, "launcher": "start.sh"
+  },
+  "capabilities": [
+    {"name": "screen.capture", "state": "available",
+     "reason": "X11 display reachable.", "remediation": null},
+    {"name": "clipboard.image", "state": "needs-package",
+     "reason": "Reading an image off the clipboard needs an image-aware tool.",
+     "remediation": "Use take_screenshot and read the file instead."}
+  ],
+  "summary": {"available": 21, "needs-grant": 0, "needs-package": 1, "unsupported": 1}
+}
+```
+
+Every row carries one of four states:
+
+| State | Means | What to do |
+|---|---|---|
+| `available` | Works right now | Nothing |
+| `needs-grant` | The OS permission is not granted (macOS Screen Recording / Accessibility) | Grant it in System Settings, restart the agent |
+| `needs-package` | A binary or Python package is missing | The remediation column names the package or the command |
+| `unsupported` | This host genuinely cannot do it (no battery, Wayland, no WM) | Nothing installs it; the reason says why |
+
+The same report is on the command line:
 ```bash
-nohup .venv/bin/python server.py > logs/server.out 2>&1 &
+./status.sh
 ```
+
+### Runtime & Service card
+
+Start, stop and restart the agent from the browser. The buttons call `POST /api/service/<action>`, which runs `start.ps1` on Windows and `start.sh` on macOS and Linux — the same scripts you would type, detached so the HTTP response arrives before the process tree goes away.
+
+The card also shows platform, Python, venv path, both ports, PID, uptime, autostart state, and the active launcher, and carries the autostart toggle.
+
+### What the dashboard will not do
+
+It will not let you set `admin.port` equal to `server.port`, enable the dashboard on a non-loopback interface, or claim a capability the backend reported as unavailable. Those refusals are the design: **Never Public by Accident.**
 
 ---
 
@@ -236,9 +302,10 @@ On Linux that resolves to `take_screenshot` → `list_windows` → `mouse_click`
 
 | Task | Windows | macOS / Linux |
 |---|---|---|
-| Start / restart | `.\start.ps1` | `.venv/bin/python server.py` |
-| Health check | `.\start.ps1 -Status` | `curl -s 127.0.0.1:8767/health` |
-| Stop | `.\start.ps1 -Stop` | `pkill -f "server.py"` |
+| Setup | `.\setup.ps1` | `./setup.sh` |
+| Start / restart | `.\start.ps1` | `./start.sh` |
+| Health check | `.\start.ps1 -Status` | `./status.sh` |
+| Stop | `.\start.ps1 -Stop` | `./stop.sh` |
 | Rotate MCP token | `.\new-token.ps1 -Force` | regenerate `secret-token.txt` and restart |
 | Rotate admin token | `.\new-token.ps1 -Admin -Force` | regenerate `admin-token.txt` and restart |
 | Dashboard | `http://127.0.0.1:8768` | `http://127.0.0.1:8768` |
@@ -264,6 +331,16 @@ Windows (the historical scripts):
 macOS / Linux (pytest):
 ```bash
 .venv/bin/python -m pytest tests/ -q
+```
+
+The POSIX scripts, end to end — this is the check that matters for macOS and Linux:
+```bash
+./setup.sh                 # venv, deps, config, tokens, mcp version
+./start.sh --port 8797     # starts, refuses a second instance
+./status.sh                # health, PIDs, ports, capability summary
+curl -s 127.0.0.1:8797/health
+./stop.sh                  # no processes left afterwards
+pgrep -fa "gemini-pc-agent/(server|admin|watchdog).py" || echo "clean"
 ```
 
 The three claims that matter most, checkable in a few seconds on any platform:
@@ -322,6 +399,8 @@ Options, best first: log into an X11 session from your display manager; or enabl
 
 The admin dashboard port is fixed at `8768` and always binds loopback.
 
+`start.sh` and `start.ps1` both write `logs/runtime.json` (what the watchdog reads — a detached child may not inherit the environment) and `logs/state.json` (`started_at`, `watchdog_pid`, `server_pid`, `admin_pid`, `tunnel_pid`, ports, mode, url). `status.sh` and the dashboard's Runtime card read the same files.
+
 `python server.py 9000 0.0.0.0` overrides port and host positionally. Binding `0.0.0.0` puts an authenticated endpoint on every interface — for LAN testing only; production exposes it through Tailscale instead.
 
 ---
@@ -336,8 +415,18 @@ agent_platform/
   windows.py   PowerShell/cmd, pywin32 window control, UI Automation
   macos.py     Quartz/CoreGraphics via PyObjC
   linux.py     X11 capabilities + POSIX shell behaviour
-  _posix.py    Shared POSIX behaviour (sh/bash/zsh, psutil, signals)
+  _posix.py    Shared POSIX behaviour (sh/bash/zsh, psutil, signals, clipboard,
+               volume, lock, autostart, notifications)
   _x11.py      Raw X11 via ctypes (libX11 + libXtst) — no pip dependency
+  _clipowner.py  Clipboard-owning daemon, so a selection survives its setter
+  caps.py      Capability catalogue, state vocabulary and the report aggregator
+```
+
+Scripts, one per OS family, same behaviour:
+
+```
+start.ps1 / setup.ps1 / new-token.ps1   Windows
+start.sh  / setup.sh  / stop.sh / status.sh   macOS + Linux
 ```
 
 Two rules keep it honest:

@@ -910,10 +910,9 @@ def list_windows(title_filter: str = "") -> str:
             continue
         if needle and needle not in win.title.lower():
             continue
-        try:
-            active = "ACTIVE" if win.isActive else ""
-        except Exception:
-            active = ""
+        # Windows objects carry `isActive`; the seam's WindowInfo carries
+        # `active`. Reading both keeps the Windows output byte-identical.
+        active = "ACTIVE" if (getattr(win, "isActive", False) or getattr(win, "active", False)) else ""
         rows.append(f"handle={be.window_handle(win)}  {active:6s}  {win.title}")
     if not rows:
         return "No matching windows."
@@ -936,14 +935,11 @@ def focus_window(title_filter: str) -> str:
         return f"UNAVAILABLE: {exc}"
     if win is None:
         return f"ERROR: no window matching {title_filter!r}"
-    try:
-        if win.isMinimized:
-            win.restore()
-        win.activate()
-        _log("focus_window", win.title)
-        return f"focused: {win.title}"
-    except Exception as exc:
-        return f"ERROR activating {win.title}: {exc}"
+    result = be.focus_window(win)
+    if isinstance(result, agent_platform.Unavailable):
+        return result.message()
+    _log("focus_window", win.title)
+    return result
 
 
 @mcp.tool(
@@ -963,12 +959,11 @@ def close_window(title_filter: str) -> str:
     if win is None:
         return f"ERROR: no window matching {title_filter!r}"
     title = win.title
-    try:
-        win.close()
-        _log("close_window", title)
-        return f"closed: {title}"
-    except Exception as exc:
-        return f"ERROR closing {title}: {exc}"
+    result = be.close_window(win)
+    if isinstance(result, agent_platform.Unavailable):
+        return result.message()
+    _log("close_window", title)
+    return result
 
 
 # Register Fase 3, Fase 4 & Fase 5 modular tools

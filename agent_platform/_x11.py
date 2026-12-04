@@ -19,6 +19,7 @@ from ctypes import (
     byref,
     c_char_p,
     c_int,
+    c_long,
     c_uint,
     c_ulong,
     c_void_p,
@@ -491,6 +492,161 @@ class X11Display:
         _LIBS.x11.XRaiseWindow(self.display, wid)
         _LIBS.x11.XSetInputFocus(self.display, wid, 1, 0)  # RevertToParent
         self.sync()
+
+    def move_resize_window(
+        self, wid: int, x: int | None, y: int | None, width: int | None, height: int | None
+    ) -> bool:
+        """Move and/or resize a window in one round trip.
+
+        Dimensions left as None are read back and preserved, so a move does not
+        silently resize and a resize does not silently move.
+        """
+        geometry = self.window_geometry(wid)
+        if geometry is None:
+            return False
+        cur_x, cur_y, cur_w, cur_h = geometry
+        new_x = cur_x if x is None else int(x)
+        new_y = cur_y if y is None else int(y)
+        new_w = max(1, cur_w if width is None else int(width))
+        new_h = max(1, cur_h if height is None else int(height))
+        _LIBS.x11.XMoveResizeWindow(self.display, wid, new_x, new_y, new_w, new_h)
+        self.sync()
+        return True
+
+    def iconify_window(self, wid: int) -> bool:
+        """Minimise (map state Iconic) -- the X equivalent of minimise."""
+        return bool(_LIBS.x11.XIconifyWindow(self.display, wid, _LIBS.x11.XDefaultScreen(self.display)))
+
+    def window_state(self, wid: int) -> str:
+        """`minimized`, `maximized`, or `normal`, from EWMH where supported."""
+        state = self._ewmh_state(wid)
+        if "HIDDEN" in state or "ICONIC" in state:
+            return "minimized"
+        vertical = any(s in state for s in ("MAXIMIZED_VERT", "MAXIMIZED"))
+        horizontal = any(s in state for s in ("MAXIMIZED_HORZ", "MAXIMIZED"))
+        if vertical and horizontal:
+            return "maximized"
+        return "normal"
+
+    def _atom(self, name: str) -> int:
+        return int(_LIBS.x11.XInternAtom(self.display, name.encode("ascii"), 0))
+
+    def _ewmh_state(self, wid: int) -> list[str]:
+        """The window's `_NET_WM_STATE` atom names, best effort.
+
+        Not every window manager maintains it; a plain Xvfb session has no WM
+        at all, so an empty list is a normal answer rather than a failure.
+        """
+        net_wm_state = self._atom("_NET_WM_STATE")
+        atom_type = self._atom("ATOM")
+        actual_type = c_ulong()
+        actual_format = c_int()
+        nitems = c_ulong()
+        bytes_after = c_ulong()
+        data = POINTER(c_ulong)()
+        status = _LIBS.x11.XGetWindowProperty(
+            self.display,
+            wid,
+            net_wm_state,
+            0,
+            32,
+            0,
+            atom_type,
+            byref(actual_type),
+            byref(actual_format),
+            byref(nitems),
+            byref(bytes_after),
+            byref(data),
+        )
+        if status != 0 or not data:
+            return []
+        try:
+            names: list[str] = []
+            for index in range(int(nitems.value)):
+                atom = int(data[index])
+                got = c_char_p()
+                if _LIBS.x11.XGetAtomName(self.display, atom, byref(got)) and got.value:
+                    names.append(got.value.decode("ascii", "replace"))
+                    _LIBS.x11.XFree(ctypes.cast(got, c_void_p))
+            return names
+        finally:
+            _LIBS.x11.XFree(data)
+
+    def set_window_state(self, wid: int, state: str) -> bool:
+        """Ask the window manager to maximize, restore, or minimise a window."""
+        root = self.root
+        net_wm_state = self._atom("_NET_WM_STATE")
+        maximized_v = self._atom("_NET_WM_STATE_MAXIMIZED_VERT")
+        maximized_h = self._atom("_NET_WM_STATE_MAXIMIZED_HORZ")
+        if state == "minimize":
+            return self.iconify_window(wid)
+        if state in ("maximize", "restore"):
+            event = (c_long * 33)()  # XEvent is a 24-long union; 33 longs is safe.
+            event[0] = _CLIENT_MESSAGE
+            event[1] = 0          # serial
+            event[2] = 1          # send_event
+            event[3] = _CLIENT_MESSAGE
+            event[4] = wid        # window
+            event[5] = net_wm_state
+            event[6] = 32         # format
+            # data.l[0]: 0 = remove, 1 = add. data.l[1..2]: the two state atoms.
+            event[7] = 0 if state == "restore" else 1
+            event[8] = maximized_v
+            event[9] = maximized_h
+            event[10] = 1         # source indication: application
+            event[11] = 0
+            mask = _SUBSTRUCTURE_REDIRECT | _SUBSTRUCTURE_NOTIFY
+            _LIBS.x11.XSendEvent(self.display, root, 0, mask, event)
+            self.sync()
+            return True
+        return False
+
+    def close_window(self, wid: int) -> bool:
+        """Ask the window's owner to close it via `_NET_CLOSE_WINDOW`.
+
+        This is the polite path: a window manager relays it to the
+        application, which may still prompt about unsaved work. Killing the
+        client would be a different tool.
+        """
+        net_close = self._atom("_NET_CLOSE_WINDOW")
+        event = (c_long * 33)()
+        event[0] = _CLIENT_MESSAGE
+        event[1] = 0
+        event[2] = 1
+        event[3] = _CLIENT_MESSAGE
+        event[4] = wid
+        event[5] = net_close
+        event[6] = 32
+        event[7] = 0  # no timestamp; the WM may substitute one
+        event[8] = 1  # source indication: application
+        _LIBS.x11.XSendEvent(
+            self.display, self.root, 0, _SUBSTRUCTURE_REDIRECT | _SUBSTRUCTURE_NOTIFY, event
+        )
+        self.sync()
+        return True
+
+    def active_window(self) -> int | None:
+        """The window holding input focus, as a top-level id if possible."""
+        focus = c_ulong()
+        revert = c_int()
+        _LIBS.x11.XGetInputFocus(self.display, byref(focus), byref(revert))
+        wid = int(focus.value)
+        if not wid:
+            return None
+        # Focus often lands on a child; walk up to something in the top level.
+        top_levels = set(self._children())
+        if wid in top_levels:
+            return wid
+        for wid_candidate in top_levels:
+            if self.window_is_mapped(wid_candidate) and wid_candidate == wid:
+                return wid
+        return wid
+
+
+# X11 constants used by the window-management helpers.
+_CLIENT_MESSAGE = 33
+_SUBSTRUCTURE_NOTIFY = 1 << 19
+_SUBSTRUCTURE_REDIRECT = 1 << 20
 
 
 class _NoXTest(RuntimeError):

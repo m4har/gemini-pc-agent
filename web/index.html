@@ -532,6 +532,37 @@
             <button type="button" id="resetCfgBtn" class="btn ghost" data-i18n="settings_reset_btn">Reset Defaults</button>
           </div>
         </form>
+
+        <div class="card">
+          <div class="card-head">
+            <span>Platform &amp; Capabilities</span>
+            <div class="controls">
+              <button type="button" id="capsRefreshBtn" class="btn ghost">Refresh</button>
+            </div>
+          </div>
+          <div id="capsSummary" class="caps-summary"></div>
+          <div id="capsGrid" class="caps-grid">
+            <div class="muted">Loading capabilities...</div>
+          </div>
+          <div class="caps-note muted">
+            <code>available</code> means this host can do it now. <code>needs-package</code> means a package must be installed, <code>needs-grant</code> means a permission must be granted. <code>unsupported</code> means this OS cannot do it.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span>Runtime &amp; Service</span>
+            <div class="controls">
+              <button class="btn ghost" data-svc="start">Start</button>
+              <button class="btn ghost" data-svc="stop">Stop</button>
+              <button class="btn ghost" data-svc="restart">Restart</button>
+              <button class="btn ghost" id="autostartToggleBtn">Toggle Autostart</button>
+            </div>
+          </div>
+          <div id="runtimeInfo" class="kv-list">
+            <div class="muted">Loading runtime info...</div>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 6: AUDIT LOG -->

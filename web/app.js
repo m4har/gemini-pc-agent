@@ -488,6 +488,130 @@
     }
   }
 
+  // --- Platform & capabilities (Settings tab) ---
+  let autostartEnabled = false;
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatUptime(val) {
+    if (val == null || val === "") return "—";
+    if (typeof val !== "number") return String(val);
+    const total = Math.max(0, Math.floor(val));
+    const d = Math.floor(total / 86400);
+    const h = Math.floor((total % 86400) / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (d) return `${d}d ${h}h ${m}m`;
+    if (h) return `${h}h ${m}m`;
+    if (m) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
+  function renderRuntimeInfo(rows) {
+    $("runtimeInfo").innerHTML = rows.map((row) =>
+      `<div class="kv-row">
+        <span class="kv-key">${escapeHtml(row[0])}</span>
+        <span class="kv-val">${escapeHtml(row[1])}</span>
+      </div>`
+    ).join("");
+  }
+
+  async function loadPlatform() {
+    const grid = $("capsGrid");
+    const summaryEl = $("capsSummary");
+    try {
+      const r = await api("/api/platform");
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+
+      const p = data.platform || {};
+      const caps = Array.isArray(data.capabilities) ? data.capabilities : [];
+
+      let summary = data.summary || {};
+      if (!Object.keys(summary).length) {
+        summary = {};
+        for (const c of caps) {
+          const k = String(c.state || "unsupported");
+          summary[k] = (summary[k] || 0) + 1;
+        }
+      }
+      const order = ["available", "needs-package", "needs-grant", "unsupported"];
+      const parts = order
+        .filter((k) => Number(summary[k]) > 0)
+        .map((k) => `${Number(summary[k])} ${k}`);
+      Object.keys(summary).forEach((k) => {
+        if (!order.includes(k) && Number(summary[k]) > 0) parts.push(`${Number(summary[k])} ${k}`);
+      });
+      summaryEl.textContent = parts.length ? parts.join(" · ") : "No capabilities reported.";
+
+      if (!caps.length) {
+        grid.innerHTML = `<div class="muted">No capabilities reported by the backend.</div>`;
+      } else {
+        grid.innerHTML = caps.map((c) => {
+          const state = String(c.state || "unsupported");
+          const stateClass = "state-" + state.replace(/[^a-z0-9-]/gi, "");
+          const reason = c.reason ? escapeHtml(c.reason) : "";
+          const fix = c.remediation ? ` → ${escapeHtml(c.remediation)}` : "";
+          return `<div class="caps-row">
+            <span class="caps-name">${escapeHtml(c.name)}</span>
+            <span class="state-badge ${stateClass}">${escapeHtml(state)}</span>
+            <span class="caps-reason">${reason}${fix}</span>
+          </div>`;
+        }).join("");
+      }
+
+      // Ports/PID/uptime/autostart are not guaranteed in /api/platform;
+      // /api/status always reports them, so fall back to it.
+      let status = {};
+      try {
+        const sr = await api("/api/status");
+        if (sr.ok) status = await sr.json();
+      } catch {}
+      const cs = status.config_summary || {};
+      const st = status.state || {};
+      const pick = (...vals) => {
+        for (const v of vals) {
+          if (v !== undefined && v !== null && v !== "") return v;
+        }
+        return "—";
+      };
+      const auto = typeof p.autostart_enabled === "boolean"
+        ? p.autostart_enabled
+        : (typeof status.autostart_enabled === "boolean" ? status.autostart_enabled : null);
+      autostartEnabled = auto === true;
+
+      renderRuntimeInfo([
+        ["Platform", `${pick(p.label, p.name)} (${pick(p.family, p.name)})`],
+        ["Python", pick(p.python)],
+        ["Venv", pick(p.venv)],
+        ["Server Port", pick(p.server_port, p.mcp_port, cs.server_port)],
+        ["Admin Port", pick(p.admin_port, cs.admin_port)],
+        ["PID", pick(p.pid, p.admin_pid, st.admin_pid)],
+        ["Uptime", formatUptime(pick(p.uptime, p.uptime_seconds, st.uptime, st.uptime_seconds))],
+        ["Autostart", auto === null ? "—" : (auto ? "ON" : "OFF")],
+        ["Launcher", pick(p.launcher)],
+      ]);
+    } catch (err) {
+      summaryEl.textContent = "";
+      grid.innerHTML = `<div class="muted">Failed to load platform: ${escapeHtml(err && err.message ? err.message : "unknown error")}</div>`;
+      $("runtimeInfo").innerHTML = `<div class="muted">Runtime info unavailable.</div>`;
+    }
+  }
+
+  async function runService(action) {
+    const r = await api(`/api/service/${encodeURIComponent(action)}`, { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) showToast(`Service ${action} failed: ${d.error || r.status}`);
+    else showToast(d.message || `Service ${action} sent.`);
+  }
+
   // --- Audit tab ---
   async function loadAudit() {
     const q = encodeURIComponent($("auditQuery").value.trim());
@@ -855,7 +979,7 @@
     if (name === "gallery") { loadShots(); loadJobs(); loadRecentCommands(); }
     if (name === "prompts") { loadPrompts(); loadMemory(); }
     if (name === "tasks") loadTasks();
-    if (name === "settings") loadConfig();
+    if (name === "settings") { loadConfig(); loadPlatform(); }
     if (name === "audit") loadAudit();
     if (name === "logs") loadSysLog();
   }
@@ -1086,6 +1210,23 @@
   $("refreshCmdsBtn").addEventListener("click", loadRecentCommands);
   $("refreshTasksBtn").addEventListener("click", loadTasks);
   $("refreshMcpExtBtn").addEventListener("click", loadMcpExternal);
+
+  $("capsRefreshBtn").addEventListener("click", loadPlatform);
+  document.querySelectorAll("[data-svc]").forEach((btn) =>
+    btn.addEventListener("click", () => runService(btn.dataset.svc))
+  );
+  $("autostartToggleBtn").addEventListener("click", async () => {
+    const next = !autostartEnabled;
+    const r = await api("/api/autostart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: next }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) showToast(`Autostart failed: ${d.error || r.status}`);
+    else showToast(`Autostart ${d.enabled ? "ENABLED" : "DISABLED"}.`);
+    await loadPlatform();
+  });
 
   $("mcpExtForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
