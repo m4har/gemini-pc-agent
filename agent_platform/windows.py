@@ -402,6 +402,8 @@ class Backend:
         """argv that runs `command` in the named shell."""
         if shell == "cmd":
             return ["cmd", "/d", "/c", command]
+        if shell == "sh":
+            return ["sh", "-c", command]
         return [
             "powershell.exe",
             "-NoProfile",
@@ -412,12 +414,35 @@ class Backend:
             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command,
         ]
 
+    def shell_names(self) -> list[str]:
+        """Shells this platform accepts, the default first."""
+        return ["powershell", "cmd", "sh"]
+
+    def resolve_shell(self, shell: str) -> str | Unavailable:
+        """Pick a shell the user asked for, or explain why it is not here."""
+        available = self.shell_names()
+        wanted = (shell or "").strip().lower()
+        if not wanted:
+            return available[0]
+        if wanted in available:
+            return wanted
+        return Unavailable(
+            f"shell.{wanted}",
+            f"The {wanted!r} shell is not available on this {self.name} host.",
+            f"Accepted shells: {', '.join(available)}.",
+        )
+
     def spawn_shell(self, command: str, shell: str) -> dict[str, Any]:
-        """Keyword arguments for `subprocess.run`/`Popen` on this platform."""
-        return {
-            "cwd": None,
-            "creationflags": CREATE_NO_WINDOW,
-        }
+        """Keyword arguments for `subprocess.run`/`Popen` on this platform.
+
+        Deliberately does not carry `cwd`: the caller owns it, and sending it
+        twice raises `TypeError`.
+        """
+        return {"creationflags": CREATE_NO_WINDOW}
+
+    def headless_kwargs(self) -> dict[str, Any]:
+        """Keep a console-window-flashing child invisible."""
+        return {"creationflags": CREATE_NO_WINDOW}
 
     def list_processes(self, name_filter: str) -> str:
         """The tool's process listing."""
@@ -462,6 +487,39 @@ class Backend:
             capture_output=True,
             creationflags=CREATE_NO_WINDOW,
         )
+
+    def hidden_console_kwargs(self) -> dict[str, Any]:
+        """Suppress the console window a helper process would otherwise open.
+
+        Equivalent to `headless_kwargs`; both exist because the call sites
+        differ in intent and this name reads better where a PowerShell or
+        probe process is spawned.
+        """
+        return {"creationflags": CREATE_NO_WINDOW}
+
+    def detached_kwargs(self) -> dict[str, Any]:
+        """Kwargs for a long-lived child that must outlive its parent.
+
+        On Windows this is a new process group with no console; elsewhere it is
+        a new session, which is what `start_new_session` means.
+        """
+        return {
+            "creationflags": CREATE_NO_WINDOW
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        }
+
+    def pid_alive(self, pid: int) -> bool:
+        """Whether a process with this pid still exists."""
+        if pid <= 0:
+            return False
+        out = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
+        ).stdout
+        return str(pid) in out
 
     def open_target(self, target: str, arguments: str) -> str:
         """The `open_application` result."""

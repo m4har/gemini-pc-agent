@@ -147,6 +147,21 @@ class FakeBackend(PosixBackend):
         self._record("spawn_shell", command=command, shell=shell)
         return {"cwd": None, "start_new_session": True}
 
+    def shell_names(self):
+        self._record("shell_names")
+        return self.responses.get("shell_names", ["sh", "bash", "zsh"])
+
+    def _shell_exists(self, shell):
+        return True
+
+    def headless_kwargs(self):
+        self._record("headless_kwargs")
+        return self.responses.get("headless_kwargs", {})
+
+    def pid_alive(self, pid):
+        self._record("pid_alive", pid=pid)
+        return self.responses.get("pid_alive", False)
+
     def list_processes(self, name_filter):
         self._record("list_processes", name_filter=name_filter)
         return self.responses.get("list_processes", "No matching processes.")

@@ -10,16 +10,16 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from mcp.types import ToolAnnotations
 
+import agent_platform
 import security
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 LOGS_DIR = BASE_DIR / "logs"
 JOBS_FILE = LOGS_DIR / "jobs.json"
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _jobs_lock = threading.RLock()
 _running_procs: dict[str, subprocess.Popen] = {}
@@ -69,7 +69,7 @@ def _watch_job(job_id: str, proc: subprocess.Popen, log_fh) -> None:
 def start_background_job(
     command: str,
     *,
-    shell: Literal["powershell", "cmd"] = "powershell",
+    shell: str = "",
     cwd: str | None = None,
     label: str = "",
 ) -> dict[str, Any]:
@@ -77,6 +77,11 @@ def start_background_job(
     ok_cmd, reason = security.check_command(command)
     if not ok_cmd:
         raise ValueError(reason)
+
+    be = agent_platform.current()
+    resolved = be.resolve_shell(shell)
+    if isinstance(resolved, agent_platform.Unavailable):
+        raise ValueError(resolved.message())
 
     workdir = cwd or str(Path.home())
     if not Path(workdir).is_dir():
@@ -86,33 +91,30 @@ def start_background_job(
     job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     log_path = LOGS_DIR / f"{job_id}.log"
 
-    if shell == "cmd":
-        argv = ["cmd", "/d", "/c", command]
-    else:
-        argv = [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command,
-        ]
+    argv = be.shell_command(command, resolved)
 
     log_fh = log_path.open("w", encoding="utf-8", errors="replace")
+    spawn = be.spawn_shell(command, resolved)
+    spawn.pop("cwd", None)
+    if os.name == "nt":
+        spawn.pop("start_new_session", None)
+        spawn["creationflags"] = be.creation_flags(new_group=True)
+    else:
+        spawn.setdefault("start_new_session", True)
+
     proc = subprocess.Popen(
         argv,
         cwd=workdir,
         stdout=log_fh,
         stderr=subprocess.STDOUT,
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        **spawn,
     )
 
     meta = {
         "id": job_id,
         "label": label or command[:60],
         "command": command,
-        "shell": shell,
+        "shell": resolved,
         "cwd": workdir,
         "pid": proc.pid,
         "status": "running",
@@ -164,22 +166,60 @@ def stop_background_job(job_id: str) -> tuple[bool, str]:
 
     pid = item.get("pid")
     if pid:
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            capture_output=True,
-            text=True,
-            creationflags=CREATE_NO_WINDOW,
-        )
+        agent_platform.current().kill_pid_tree(int(pid))
     _update_job(job_id, status="stopped", finished_at=datetime.now().isoformat(timespec="seconds"))
     security.audit_log("stop_job", f"id={job_id} pid={pid}")
     return True, f"Stopped job {job_id} (pid={pid})"
 
 
+def reconcile_stale_jobs() -> int:
+    """Mark jobs left `running` by a previous process as gone.
+
+    On Windows the record survived because a detached child outlived the
+    server. On POSIX the child can outlive it too (it is in its own session),
+    so the record is just as stale after a restart: the in-memory watcher that
+    would have written the exit code is gone. Whichever platform, a `running`
+    record whose pid is no longer alive is settled here instead of being
+    reported as running forever.
+
+    Returns how many records were settled.
+    """
+    settled = 0
+    with _jobs_lock:
+        items = _load_jobs()
+        changed = False
+        for it in items:
+            if it.get("status") != "running":
+                continue
+            pid = it.get("pid")
+            if pid and _pid_alive(int(pid)):
+                continue
+            it["status"] = "unknown"
+            it["finished_at"] = it.get("finished_at") or datetime.now().isoformat(
+                timespec="seconds"
+            )
+            it["note"] = "process ended while the agent was not watching"
+            settled += 1
+            changed = True
+        if changed:
+            _save_jobs(items)
+    return settled
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether a process with this pid still exists."""
+    if pid <= 0:
+        return False
+    return agent_platform.current().pid_alive(pid)
+
+
 def register(mcp) -> None:
+    reconcile_stale_jobs()
+
     @mcp.tool(annotations=RW, structured_output=False)
     def start_job(
         command: str,
-        shell: Literal["powershell", "cmd"] = "powershell",
+        shell: str = "",
         cwd: str | None = None,
         label: str = "",
     ) -> str:

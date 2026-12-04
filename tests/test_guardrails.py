@@ -93,11 +93,16 @@ async def main() -> int:
                 check("F-209 block secret-token.txt", err1 and "protected" in txt1.lower(), txt1[:80])
                 check("F-209 block admin-token.txt", err2 and "protected" in txt2.lower(), txt2[:80])
 
-                # 2. F-202 Path denylist (.git, System32) & allowlist
+                # 2. F-202 Path denylist (.git, plus a per-OS system path) & allowlist
                 err_git, txt_git = await call("read_file", {"path": str(BASE_DIR / ".git" / "HEAD")})
-                err_sys, txt_sys = await call("delete_path", {"path": r"C:\Windows\System32\drivers\etc\hosts"})
+                system_path = (
+                    r"C:\Windows\System32\drivers\etc\hosts"
+                    if sys.platform == "win32"
+                    else "/etc/hosts"
+                )
+                err_sys, txt_sys = await call("delete_path", {"path": system_path})
                 check("F-202 block .git path", err_git, txt_git[:80])
-                check("F-202 block System32 path", err_sys, txt_sys[:80])
+                check("F-202 block system path", err_sys, txt_sys[:80])
 
                 c_allow = copy.deepcopy(orig_cfg)
                 c_allow["security"]["path_allowlist"] = [str(BASE_DIR / "logs")]

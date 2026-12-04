@@ -8,9 +8,9 @@ from typing import Literal
 
 from mcp.types import ToolAnnotations
 
+import agent_platform
 import security
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
@@ -27,7 +27,7 @@ def _run_git(repo_path: str, args: list[str], timeout: int = 30) -> tuple[int, s
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
-        creationflags=CREATE_NO_WINDOW,
+        **agent_platform.current().headless_kwargs(),
     )
     out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
     return proc.returncode, security.sanitize_output(out.strip())

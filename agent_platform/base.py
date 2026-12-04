@@ -246,8 +246,53 @@ class PlatformBackend(Protocol):
         """argv that runs `command` in the named shell."""
         ...
 
+    def shell_names(self) -> list[str]:
+        """Shells this platform accepts, the default first."""
+        ...
+
+    def resolve_shell(self, shell: str) -> str | Unavailable:
+        """Pick a shell the user asked for, or explain why it is not here.
+
+        An empty request means "the platform default" — `shell_names()[0]`.
+        A named shell that is not installed is `Unavailable`, not a crash:
+        asking for `zsh` on a Linux box without it should say so and name what
+        is installed.
+        """
+        available = self.shell_names()
+        wanted = (shell or "").strip().lower()
+        if not wanted:
+            return available[0]
+        if wanted in available and self._shell_exists(wanted):
+            return wanted
+        return Unavailable(
+            f"shell.{wanted}",
+            f"The {wanted!r} shell is not available on this {self.name} host.",
+            f"Installed and accepted shells: {', '.join(available)}.",
+        )
+
+    def _shell_exists(self, shell: str) -> bool:
+        """Whether the named shell can actually be executed here."""
+        return True
+
     def spawn_shell(self, command: str, shell: str) -> dict[str, Any]:
         """Keyword arguments for `subprocess.run`/`Popen` on this platform."""
+        ...
+
+    def headless_kwargs(self) -> dict[str, Any]:
+        """`subprocess` kwargs that keep a child from opening a console window.
+
+        For synchronous helpers like `git` that must not flash a window on
+        Windows. POSIX has nothing to suppress.
+        """
+        ...
+
+    def hidden_console_kwargs(self) -> dict[str, Any]:
+        """The same thing for a short helper process the tools spawn.
+
+        Windows needs `CREATE_NO_WINDOW` or a black box flashes over the user's
+        screen. POSIX has nothing to suppress, so the tools stop carrying a
+        Windows constant and ask here instead.
+        """
         ...
 
     def list_processes(self, name_filter: str) -> str:
@@ -260,6 +305,10 @@ class PlatformBackend(Protocol):
 
     def kill_pid_tree(self, pid: int) -> None:
         """Best-effort process-tree termination used by the job manager."""
+        ...
+
+    def pid_alive(self, pid: int) -> bool:
+        """Whether a process with this pid still exists."""
         ...
 
     def open_target(self, target: str, arguments: str) -> str:

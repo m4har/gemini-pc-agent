@@ -43,7 +43,6 @@ DEFAULT_PORT = 8767
 RESTART_DELAY = 5
 HEARTBEAT_INTERVAL = 30
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Set from runtime.json at startup.
 PORT = DEFAULT_PORT
@@ -119,8 +118,8 @@ def spawn_server(port: int) -> subprocess.Popen:
     err = open(LOGS / "server.err.log", "a", encoding="utf-8")
     log(f"starting MCP server on port {port} (python: {python})")
     # The port is passed as argv because env vars are not inherited.
-    # CREATE_NEW_PROCESS_GROUP + CREATE_NO_WINDOW detaches the child from any
-    # console, so a console control event (CTRL_C / logoff) cannot reach it.
+    # creation_flags(new_group=True) plus start_new_session detaches the
+    # child from any console, so a console control event cannot reach it.
     return subprocess.Popen(
         [python, str(BASE / "server.py"), str(port)],
         cwd=str(BASE),
@@ -204,7 +203,7 @@ def tailscale_funnel_configured(expose: str = "public") -> bool:
             capture_output=True,
             text=True,
             timeout=20,
-            creationflags=CREATE_NO_WINDOW,
+            **agent_platform.current().hidden_console_kwargs(),
         )
         if raw.returncode != 0:
             return False
@@ -280,7 +279,7 @@ def _exec_scheduled_task(task: dict) -> None:
             encoding="utf-8",
             errors="replace",
             timeout=300,
-            creationflags=CREATE_NO_WINDOW,
+            **agent_platform.current().hidden_console_kwargs(),
         )
         rc = proc.returncode
         out_tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-1000:]

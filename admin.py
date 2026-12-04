@@ -69,7 +69,6 @@ ADMIN_HOST = "127.0.0.1"  # NON-NEGOTIABLE
 SESSION_COOKIE = "gemini_admin_session"
 _FALLBACK_JWT_SECRET = secrets.token_bytes(32)
 _REVOKED_JTIS: set[str] = set()
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 ALLOWED_LOG_FILES = {
     "actions.log",
@@ -1371,7 +1370,7 @@ async def api_autostart_post(request: Request) -> JSONResponse:
         capture_output=True,
         text=True,
         timeout=20,
-        creationflags=CREATE_NO_WINDOW,
+        **agent_platform.current().hidden_console_kwargs(),
     )
     actual = _autostart_enabled()
     _audit("admin_autostart", f"requested={enabled} actual={actual} rc={proc.returncode}")
@@ -1504,7 +1503,7 @@ async def api_control_emergency(request: Request) -> JSONResponse:
     subprocess.Popen(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
         cwd=str(BASE_DIR),
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        **agent_platform.current().detached_kwargs(),
     )
     return JSONResponse(
         {
@@ -1530,7 +1529,7 @@ async def api_control(request: Request) -> JSONResponse:
         subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script, "-Stop"],
             cwd=str(BASE_DIR),
-            creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            **agent_platform.current().detached_kwargs(),
         )
         return JSONResponse({"ok": True, "action": "stop", "message": "Stopping agent & dashboard..."})
 
@@ -1538,7 +1537,7 @@ async def api_control(request: Request) -> JSONResponse:
     subprocess.Popen(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script],
         cwd=str(BASE_DIR),
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        **agent_platform.current().detached_kwargs(),
     )
     return JSONResponse({"ok": True, "action": action, "message": f"Triggered {action} via start.ps1..."})
 

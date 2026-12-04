@@ -179,13 +179,24 @@ class PolicyFastMCP(FastMCP):
         return await super().call_tool(name, arguments)
 
 
+# The server identifies itself by the host it actually runs on. Windows keeps
+# the historical name so existing clients and dashboards see no change.
+_PLATFORM_LABEL = {
+    "windows": "Windows",
+    "macos": "Mac",
+    "linux": "Linux",
+}.get(agent_platform.platform_name(), "Desktop")
+SERVER_NAME = "WindowsPCAgent" if _PLATFORM_LABEL == "Windows" else f"{_PLATFORM_LABEL}PCAgent"
+
 mcp = PolicyFastMCP(
-    name="WindowsPCAgent",
+    name=SERVER_NAME,
     instructions=(
-        "Control the user's Windows PC. You can run shell commands, read/write "
-        "files, take screenshots to SEE the screen, and control mouse + keyboard. "
-        "Always take a screenshot before and after GUI actions so you can verify "
-        "what happened. Destructive tools require user confirmation."
+        f"Control the user's {_PLATFORM_LABEL} PC. You can run shell commands, "
+        "read/write files, take screenshots to SEE the screen, and control mouse "
+        "+ keyboard. Always take a screenshot before and after GUI actions so you "
+        "can verify what happened. Destructive tools require user confirmation. "
+        "A tool that answers UNAVAILABLE: is telling you the host legitimately "
+        "cannot do that, together with what would fix it — do not retry it."
     ),
     host=HOST,
     port=PORT,
@@ -225,8 +236,21 @@ def _require_session() -> None:
 
     The backend decides what that means per platform: on Windows the process
     must sit in the console session, on POSIX the display must be reachable.
+
+    Tools call this as `text = _session_error(); if text: return text` so a
+    host with no desktop gets the standard `UNAVAILABLE:` line back instead of
+    an exception the MCP client would render as a failure.
     """
     agent_platform.current().require_desktop()
+
+
+def _session_error() -> str | None:
+    """The `UNAVAILABLE:` line for missing desktop control, or None if usable."""
+    try:
+        agent_platform.current().require_desktop()
+    except RuntimeError as exc:
+        return f"UNAVAILABLE: {exc}"
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -240,7 +264,7 @@ def _require_session() -> None:
 )
 def run_command(
     command: str,
-    shell: Literal["powershell", "cmd"] = "powershell",
+    shell: str = "",
     timeout: int = COMMAND_TIMEOUT_DEFAULT,
     cwd: str | None = None,
 ) -> str:
@@ -248,20 +272,25 @@ def run_command(
 
     Args:
         command: The command line to run.
-        shell: "powershell" (default) or "cmd".
+        shell: Which shell to use. Omit for the platform default:
+            "powershell" on Windows, "sh" on Linux and macOS. Windows also
+            accepts "cmd"; POSIX also accepts "bash" and "zsh" where installed.
         timeout: Seconds to wait before killing the process (max 900).
         cwd: Optional working directory.
     """
+    be = agent_platform.current()
     timeout = max(5, min(int(timeout), COMMAND_TIMEOUT_MAX))
     workdir = cwd or str(Path.home())
     if not Path(workdir).is_dir():
         return f"ERROR: working directory does not exist: {workdir}"
 
-    _log("run_command", f"shell={shell} cwd={workdir} cmd={command!r}")
+    resolved = be.resolve_shell(shell)
+    if isinstance(resolved, agent_platform.Unavailable):
+        return resolved.message()
 
-    be = agent_platform.current()
-    argv = be.shell_command(command, shell)
-    prefix = ""
+    _log("run_command", f"shell={resolved} cwd={workdir} cmd={command!r}")
+
+    argv = be.shell_command(command, resolved)
 
     started = time.time()
     try:
@@ -270,7 +299,7 @@ def run_command(
             cwd=workdir,
             capture_output=True,
             timeout=timeout,
-            **be.spawn_shell(command, shell),
+            **be.spawn_shell(command, resolved),
         )
     except subprocess.TimeoutExpired as exc:
         out = security.sanitize_output((exc.stdout or b"").decode("utf-8", "replace"))
@@ -288,7 +317,7 @@ def run_command(
     return (
         f"exit_code: {proc.returncode}\n"
         f"elapsed: {elapsed:.2f}s\n"
-        f"--- stdout ---\n{_clip(prefix + out)}\n"
+        f"--- stdout ---\n{_clip(out)}\n"
         f"--- stderr ---\n{_clip(err)}"
     )
 
@@ -324,8 +353,10 @@ def get_system_info() -> str:
 
 @mcp.tool(annotations=RO, structured_output=False)
 def list_processes(name_filter: str = "") -> str:
-    """List running processes, optionally filtered by a case-insensitive name fragment."""
-    _require_session()
+    """List running processes, optionally filtered by a case-insensitive name fragment.
+
+    Listing processes is not GUI control: it works over SSH and headless.
+    """
     be = agent_platform.current()
     out = be.list_processes(name_filter)
     return out.message() if isinstance(out, agent_platform.Unavailable) else out
@@ -641,7 +672,9 @@ def take_screenshot(
     """
     from PIL import Image as PILImage
 
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     be = agent_platform.current()
     shot = be.capture_screen(
         window_title=window_title, region=region, monitor=monitor
@@ -697,7 +730,9 @@ def get_screen_info() -> str:
 )
 def mouse_move(x: int, y: int, duration: float = 0.25) -> str:
     """Move the mouse cursor to an absolute screen coordinate."""
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     result = agent_platform.current().mouse_move(x, y, duration)
     _log("mouse_move", f"to {x},{y}")
     return result
@@ -723,7 +758,9 @@ def mouse_click(
         clicks: Number of clicks.
         double: Set true for a double-click.
     """
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     click = agent_platform.MouseClick(
         button=button, clicks=int(clicks), double=bool(double), interval=0.08
     )
@@ -745,7 +782,9 @@ def mouse_drag(
     duration: float = 0.6,
 ) -> str:
     """Press, drag and release the mouse between two coordinates."""
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     drag = agent_platform.MouseDrag(
         start_x=start_x,
         start_y=start_y,
@@ -765,7 +804,9 @@ def mouse_drag(
 )
 def mouse_scroll(clicks: int, x: int | None = None, y: int | None = None) -> str:
     """Scroll the mouse wheel. Positive clicks scroll up, negative scrolls down."""
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     result = agent_platform.current().mouse_scroll(clicks, x, y)
     _log("mouse_scroll", f"clicks={clicks}")
     return result
@@ -789,7 +830,9 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
         use_clipboard: Paste via clipboard (fast, supports unicode/emoji).
         press_enter: Press Enter afterwards.
     """
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     _log("type_text", f"len={len(text)} clipboard={use_clipboard}")
     result = agent_platform.current().type_text(text, use_clipboard, press_enter)
     return result.message() if isinstance(result, agent_platform.Unavailable) else result
@@ -805,7 +848,9 @@ def press_key(key: str) -> str:
     Accepts single keys ("enter", "esc", "f5", "a") or combos ("ctrl+c",
     "ctrl+shift+t", "alt+tab").
     """
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     raw = key.strip()
     _log("press_key", raw)
     result = agent_platform.current().press_key(raw)
@@ -847,7 +892,9 @@ def clipboard(action: Literal["get", "set"], text: str = "") -> str:
 @mcp.tool(annotations=RO, structured_output=False)
 def list_windows(title_filter: str = "") -> str:
     """List visible top-level windows, optionally filtered by title text."""
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     be = agent_platform.current()
     windows = be.list_windows()
     if isinstance(windows, agent_platform.Unavailable):
@@ -879,7 +926,9 @@ def list_windows(title_filter: str = "") -> str:
 )
 def focus_window(title_filter: str) -> str:
     """Bring a window to the foreground by matching part of its title."""
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     be = agent_platform.current()
     try:
         win = be.find_window(title_filter)
@@ -903,7 +952,9 @@ def focus_window(title_filter: str) -> str:
 )
 def close_window(title_filter: str) -> str:
     """Close a window by matching part of its title."""
-    _require_session()
+    _gate = _session_error()
+    if _gate:
+        return _gate
     be = agent_platform.current()
     try:
         win = be.find_window(title_filter)
@@ -1074,7 +1125,7 @@ def build_app() -> Starlette:
         return JSONResponse(
             {
                 "status": "ok",
-                "server": "WindowsPCAgent",
+                "server": SERVER_NAME,
                 "transports": ["/mcp (streamable http)", "/sse (sse)"],
                 "auth": "bearer-token" if MCP_TOKEN else "none",
                 "tools": len(mcp._tool_manager._tools),
@@ -1093,7 +1144,7 @@ def build_app() -> Starlette:
 
 if __name__ == "__main__":
     app = build_app()
-    print(f"WindowsPCAgent listening on http://{HOST}:{PORT}", flush=True)
+    print(f"{SERVER_NAME} listening on http://{HOST}:{PORT}", flush=True)
     print(f"  streamable http : http://{HOST}:{PORT}/mcp", flush=True)
     print(f"  sse             : http://{HOST}:{PORT}/sse", flush=True)
     print(f"  health          : http://{HOST}:{PORT}/health", flush=True)

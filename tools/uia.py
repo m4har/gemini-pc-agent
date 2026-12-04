@@ -1,7 +1,9 @@
 """Windows UI Automation tools (F-409): inspect_ui, click_element.
 
-Uses built-in .NET UIAutomationClient via PowerShell with CREATE_NO_WINDOW
-(zero extra Python dependencies required).
+Uses the built-in .NET UIAutomationClient through PowerShell, with the
+console window suppressed through the platform seam. Windows only: the same
+.NET assemblies do not exist on macOS or Linux, so those hosts get a plain
+`UNAVAILABLE:` line naming what is missing.
 """
 
 from __future__ import annotations
@@ -15,7 +17,6 @@ from mcp.types import ToolAnnotations
 import agent_platform
 import security
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
@@ -112,7 +113,7 @@ def _query_ui_elements(window_title: str = "", max_elements: int = 80) -> dict[s
         encoding="utf-8",
         errors="replace",
         timeout=20,
-        creationflags=CREATE_NO_WINDOW,
+        **agent_platform.current().hidden_console_kwargs(),
     )
     raw = (proc.stdout or "").strip()
     if not raw:
