@@ -56,6 +56,7 @@
         </button>
         <button class="nav-btn" data-tab="tools" data-i18n="nav_tools">Tools (54)</button>
         <button class="nav-btn" data-tab="mcpext" data-i18n="nav_mcpext">External MCP</button>
+        <button class="nav-btn" data-tab="connect" data-i18n="nav_connect">Connect Gemini</button>
         <button class="nav-btn" data-tab="security" data-i18n="nav_security">Security &amp; Undo</button>
         <button class="nav-btn" data-tab="gallery" data-i18n="nav_gallery">Gallery &amp; Jobs</button>
         <button class="nav-btn" data-tab="prompts" data-i18n="nav_prompts">Prompts &amp; Memory</button>
@@ -264,6 +265,54 @@
       </section>
 
       <!-- TAB 4: SECURITY & UNDO -->
+      <section id="tab-connect" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <span data-i18n="connect_head">MCP Endpoint for Gemini Web</span>
+            <span class="spacer"></span>
+            <button id="connectRefreshBtn" class="btn-mini" data-i18n="btn_refresh">Refresh</button>
+          </div>
+          <p class="muted" data-i18n="connect_intro">
+            Gemini Web talks to this agent as a custom MCP app. Nothing is installed on the Gemini
+            side and no Google account is stored here: the URL below carries the access token.
+          </p>
+          <div class="form-grid">
+            <fieldset class="full">
+              <legend data-i18n="connect_leg_endpoint">Endpoint</legend>
+              <label>Public MCP URL <input id="connectUrl" class="mono" type="text" readonly placeholder="(tunnel is off: no public URL yet)"></label>
+              <label>Local MCP URL <input id="connectUrlLocal" class="mono" type="text" readonly></label>
+            </fieldset>
+            <fieldset class="full">
+              <legend data-i18n="connect_leg_status">Status</legend>
+              <label>Public tunnel <input id="connectPublic" type="text" readonly></label>
+              <label>Local server <input id="connectLocal" type="text" readonly></label>
+            </fieldset>
+          </div>
+          <div class="form-actions">
+            <button id="connectCopyBtn" class="btn primary" data-i18n="connect_copy">Copy Public MCP URL</button>
+            <button id="connectCopyLocalBtn" class="btn ghost" data-i18n="connect_copy_local">Copy Local URL</button>
+            <a class="btn ghost" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" data-i18n="connect_open">Open Gemini</a>
+          </div>
+          <p class="muted small" id="connectCopyNote"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span data-i18n="connect_steps_head">Setup in Gemini Web</span></div>
+          <ol class="step-list">
+            <li data-i18n="connect_step1">Open gemini.google.com and sign in with the Google account you want to use.</li>
+            <li data-i18n="connect_step2">Go to Settings, then Connected Apps, then Custom apps, then Add a custom app.</li>
+            <li data-i18n="connect_step3">Paste the Public MCP URL above and save it.</li>
+            <li data-i18n="connect_step4">Approve the connection. Gemini can now list and call the enabled PC tools.</li>
+            <li data-i18n="connect_step5">Ask Gemini to run a harmless tool first, for example get_system_info, and check this dashboard's Audit Log.</li>
+          </ol>
+          <p class="muted small" data-i18n="connect_notes">
+            The URL is a secret: anyone who has it can drive this machine, so rotate the MCP token
+            if it leaks. Keep the tunnel off when you are not testing, and narrow Access Scope in
+            the Security tab before connecting a shared or work account.
+          </p>
+        </div>
+      </section>
+
       <section id="tab-security" class="tab-panel">
         <form id="scopeForm" class="card">
           <div class="card-head">

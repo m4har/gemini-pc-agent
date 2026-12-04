@@ -260,6 +260,7 @@ PY
 
 health_summary() {
     local url="http://127.0.0.1:$1/health"
+    # When called with a full https:// URL instead of a port, probe it directly.
     "$PYTHON" - "$url" <<'PY'
 import json
 import sys
@@ -270,6 +271,21 @@ try:
         data = json.loads(response.read().decode("utf-8", "replace"))
     print(f"OK (tools={data.get('tools')}, auth={data.get('auth')})")
 except Exception as exc:  # network, JSON, HTTP status
+    print(f"FAILED ({exc})")
+PY
+}
+
+public_health_summary() {
+    "$PYTHON" - "$1" <<'PY'
+import json
+import sys
+import urllib.request
+
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=8) as response:
+        data = json.loads(response.read().decode("utf-8", "replace"))
+    print(f"OK (tools={data.get('tools')}, auth={data.get('auth')})")
+except Exception as exc:
     print(f"FAILED ({exc})")
 PY
 }
@@ -357,7 +373,7 @@ PY
     pub="$(public_url)"
     if [ -n "$pub" ]; then
         echo "PublicURL: $pub"
-        echo "PublicHealth: $(health_summary "${pub#https://}")"
+        echo "PublicHealth: $(public_health_summary "$pub/health")"
     else
         echo "PublicURL: (none)"
     fi

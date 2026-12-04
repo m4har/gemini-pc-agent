@@ -356,6 +356,13 @@ def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
         except ValueError:
             pass
 
+    endpoint = None
+    if URL_FILE.exists():
+        try:
+            endpoint = URL_FILE.read_text(encoding="utf-8-sig").strip() or None
+        except OSError:
+            endpoint = None
+
     payload: dict[str, Any] = {
         "now": datetime.now().isoformat(timespec="seconds"),
         "watchdog_alive": watchdog_alive,
@@ -364,6 +371,8 @@ def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
         "state": st,
         "admin": {"host": admin_bind_host(), "port": c["admin"]["port"]},
         "public_url": pub_base,
+        "mcp_endpoint": endpoint,
+        "mcp_endpoint_local": f"http://127.0.0.1:{mcp_port}/mcp",
         "mcp_health": _probe_url(f"http://127.0.0.1:{mcp_port}/health", timeout=2.0),
         "autostart_enabled": _autostart_enabled(),
         "config_summary": {

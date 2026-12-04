@@ -950,6 +950,7 @@
     approvals: ["Approval Queue", "Live authorization for tools set to 'ask'"],
     tools: ["Tool Policies", "Configure allow / ask / deny per tool with instant hot-reload"],
     mcpext: ["External MCP Hub", "Bridge external MCP servers (Obsidian, Blender, Notion, SQLite, etc.)"],
+    connect: ["Connect Gemini Web", "MCP endpoint, live tunnel status and setup steps for gemini.google.com"],
     security: ["Security & Undo", "Access scope, path sandbox, command denylist, rate limit, TOTP & snapshot restore"],
     gallery: ["Gallery, Jobs & Command History", "Screenshot previews, long-running jobs & command re-run"],
     prompts: ["Prompts & Memory", "Reusable prompts, persistent memory.md & session export"],
@@ -958,6 +959,117 @@
     audit: ["Audit Log", "Complete history of mutating agent actions"],
     logs: ["System Logs", "Tail server, watchdog, admin & tunnel logs"],
   };
+
+  function tOr(key, fallback) {
+    const t = window.I18N ? window.I18N.t : null;
+    if (!t) return fallback;
+    const v = t(key);
+    return v && v !== key ? v : fallback;
+  }
+
+  async function copyText(text, noteKey) {
+    const note = $("connectCopyNote");
+    if (!text) {
+      note.textContent = tOr("connect_no_url", "No public URL yet: the tunnel is off or has not been started.");
+      note.style.color = "var(--danger, #e5534b)";
+      return;
+    }
+    // The dashboard is usually reached over plain http on a LAN or tailnet IP,
+    // which is not a secure context, so navigator.clipboard may be missing or
+    // denied. Fall back to a hidden textarea and execCommand.
+    const fallbackCopy = () => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      let ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (err) {
+        ok = false;
+      }
+      ta.remove();
+      const sel = window.getSelection && window.getSelection();
+      if (sel && sel.removeAllRanges) sel.removeAllRanges();
+      return ok;
+    };
+
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (err) {
+      ok = false;
+    }
+    if (!ok) ok = fallbackCopy();
+
+    if (ok) {
+      note.style.color = "";
+      note.textContent = tOr("connect_copied", "Copied to clipboard.");
+    } else {
+      note.style.color = "var(--danger, #e5534b)";
+      note.textContent = "Select the field and press Ctrl+C: clipboard is blocked in this browser.";
+    }
+  }
+
+  async function loadConnect() {
+    let data = {};
+    try {
+      const r = await api("/api/status?public=1");
+      data = await r.json();
+    } catch (err) {
+      data = {};
+    }
+    const url = data.mcp_endpoint || "";
+    const local = data.mcp_endpoint_local || "";
+    $("connectUrl").value = url;
+    $("connectUrlLocal").value = local;
+
+    const pub = data.public_health;
+    const loc = data.mcp_health;
+    const okW = tOr("connect_ok", "ok");
+    const downW = tOr("connect_down", "unreachable");
+    const offW = tOr("connect_off", "off");
+
+    if (!data.public_url) {
+      $("connectPublic").value = offW;
+    } else if (pub && pub.ok) {
+      const tools = (pub.data && pub.data.tools) || "?";
+      $("connectPublic").value = okW + " (" + tools + " tools)";
+    } else {
+      $("connectPublic").value = downW + (pub && pub.error ? ": " + pub.error : "");
+    }
+    $("connectLocal").value = loc && loc.ok ? okW : downW;
+
+    const setState = (id, good) => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.toggle("state-ok", good);
+      el.classList.toggle("state-err", !good);
+    };
+    setState("connectPublic", !!(data.public_url && pub && pub.ok));
+    setState("connectLocal", !!(loc && loc.ok));
+
+    $("connectCopyBtn").disabled = !url;
+    $("connectCopyLocalBtn").disabled = !local;
+    $("connectCopyNote").textContent = url ? "" : tOr("connect_no_url", "No public URL yet: the tunnel is off or has not been started.");
+  }
+
+  function bindConnectTab() {
+    const copyBtn = $("connectCopyBtn");
+    if (!copyBtn) return;
+    copyBtn.addEventListener("click", () => copyText($("connectUrl").value, "connect_copied"));
+    $("connectCopyLocalBtn").addEventListener("click", () => copyText($("connectUrlLocal").value, "connect_copied"));
+    $("connectRefreshBtn").addEventListener("click", loadConnect);
+  }
+
+  bindConnectTab();
 
   function renderTabHeader(name) {
     const t = window.I18N ? window.I18N.t : null;
@@ -975,6 +1087,7 @@
     if (name === "approvals") loadApprovals();
     if (name === "tools") loadTools();
     if (name === "mcpext") loadMcpExternal();
+    if (name === "connect") loadConnect();
     if (name === "security") loadSecurityTab();
     if (name === "gallery") { loadShots(); loadJobs(); loadRecentCommands(); }
     if (name === "prompts") { loadPrompts(); loadMemory(); }

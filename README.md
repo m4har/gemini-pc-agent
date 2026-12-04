@@ -105,9 +105,7 @@ Open **`http://127.0.0.1:8768`** in your browser and log in with the token in `a
 From here you can toggle **Autostart (ON/OFF)**, set **Access Scope** (`Full` / `Project Folders` / `Apps Only` / `Project + Apps`), configure tool policies, approve `ask` requests, connect external MCP apps, and monitor live logs.
 
 ### 5. Connect to Gemini Web
-1. Open `gemini.google.com` → **Settings** → **Connected Apps** → **Custom apps** → **Add a custom app**.
-2. Paste your MCP URL: `https://<your-host>.ts.net/<TOKEN>/mcp`
-3. Approve the connection — Gemini can now see and invoke your enabled PC tools.
+See [Connecting Gemini Web to this agent](#connecting-gemini-web-to-this-agent) below for the full walkthrough, the dashboard shortcut and the troubleshooting table.
 
 ---
 
@@ -240,6 +238,18 @@ curl -s https://<host>.<tailnet>.ts.net:8443/health
 
 The MCP client URL becomes `https://<host>.<tailnet>.ts.net:8443/<token>/mcp`; `start.sh` prints it in its summary as `MCP_Endpoint`.
 
+### Connect Gemini tab
+
+The **Connect Gemini** tab is the setup page for the connector, and it is the fastest way to get the right URL without reading a token file:
+
+- **Public MCP URL** is the value to paste into `gemini.google.com`: the tunnel host plus the access token path, ending in `/mcp`.
+- **Local MCP URL** is `http://127.0.0.1:<mcp port>/mcp`, for a client on this machine.
+- **Copy Public MCP URL** and **Copy Local URL** put either value on the clipboard. Clipboard access can be blocked when the dashboard is opened over plain http on a LAN or tailnet address; if the copy fails, select the field and press Ctrl+C.
+- **Public tunnel** and **Local server** are live probes run when the tab loads: green means the request succeeded, red means it did not. Public tunnel also reports how many tools the other side sees.
+- **Refresh** re-runs both probes and re-reads the URL, for example after `./start.sh`.
+
+Nothing on this tab is stored: the values come from `/api/status`, which reads `public-url.txt` and the running configuration.
+
 ### Platform & Capabilities card
 
 ![The Platform & Capabilities and Runtime & Service cards, filled in on a Linux host](docs/dashboard-platform-capabilities.png)
@@ -310,6 +320,85 @@ Example, phrased the way Gemini handles it well:
 > Take a screenshot, find the terminal window, click into it, and run `git status`.
 
 On Linux that resolves to `take_screenshot` → `list_windows` → `mouse_click` → `type_text` → `press_key("enter")`, each of which returns a plain-text confirmation you can read back.
+
+---
+
+## Connecting Gemini Web to this agent
+
+Gemini Web connects to this agent as a **custom MCP app**. Nothing is installed on the Gemini side, no Google credential is ever handed to the agent, and the account relationship stays entirely inside your browser session. The agent only sees MCP requests that arrive over HTTPS at its own URL.
+
+### 1. Get the endpoint from the dashboard
+
+Open the dashboard, sign in, and click **Connect Gemini** in the left rail. The tab shows two things:
+
+- **Public MCP URL** — `https://<host>.<tailnet>.ts.net/<TOKEN>/mcp`, the value to paste into Gemini.
+- **Local MCP URL** — `http://127.0.0.1:8767/mcp`, for a client running on this same machine.
+
+**Copy Public MCP URL** puts the first one on the clipboard. The same value is written to `public-url.txt` and printed as `MCP_Endpoint` when the agent starts:
+
+```
+MCP_Endpoint: https://<host>.<tailnet>.ts.net/<TOKEN>/mcp
+```
+
+From a shell, without the dashboard:
+
+```bash
+cat public-url.txt
+```
+
+### 2. Check the tunnel is actually up before you paste
+
+The status fields on the same card are live probes, not stored state:
+
+| Field | Meaning |
+| --- | --- |
+| **Public tunnel** | Result of an HTTPS request to `<public>/health` from the agent itself. `ok (54 tools)` is what you want. |
+| **Local server** | Result of a request to `http://127.0.0.1:8767/health`. If this is down, the process is not running. |
+
+Or from a shell:
+
+```bash
+curl -s https://<host>.<tailnet>.ts.net/health
+# {"status":"ok","server":"LinuxPCAgent","auth":"bearer-token","tools":54,...}
+```
+
+A `000`, `502` or connection error means the tunnel is not delivering: check `tailscale funnel status`, confirm nothing else owns port 443, then restart with `./start.sh`.
+
+### 3. Add the custom app in Gemini
+
+1. Open `gemini.google.com` and sign in with the Google account you want to use. The agent never sees which account it is; the URL is the only thing it checks.
+2. **Settings** → **Connected Apps** → **Custom apps** → **Add a custom app**.
+3. Paste the **Public MCP URL** and save.
+4. Approve the connection when Gemini asks. Gemini will then call `initialize` and `tools/list`, and the tools appear in its tool picker.
+
+If the **Custom apps** entry is missing from your account's Settings, the connector is not enabled for that account or workspace by Google. It is not something this project can toggle.
+
+### 4. Prove it works
+
+Ask Gemini for something harmless and observable:
+
+> Use `get_system_info` and tell me the OS, CPU count and free memory.
+
+Then check the reply and, on the dashboard, **Audit Log**. A successful call is written there with the tool name and a timestamp. If the reply arrives but the audit log stays empty, Gemini is answering from the model rather than calling the tool.
+
+### 5. Troubleshooting
+
+| Symptom in Gemini | Cause | Fix |
+| --- | --- | --- |
+| "Could not reach the app" / connection failed | Tunnel off, wrong port, or 443 owned by another proxy | `tailscale funnel status`, `ss -tln \| grep ':443'`, then `./start.sh` |
+| 401 / unauthorized | URL pasted without the `/<TOKEN>/` segment | Copy the whole value from the **Connect Gemini** tab |
+| Connects, but no tools listed | Every tool set to `deny`, or Access Scope excludes them | **Settings → Access Scope**, **Tools** tab policies |
+| Tool call returns `ask` / pending | That tool's policy is `ask` | Approve it in **Approvals**, or set the tool to `allow` |
+| Works locally, fails from Gemini | App is on loopback and the tunnel is not registered | `tailscale funnel --bg <port>` |
+
+### 6. Treat the URL as a credential
+
+The path segment is the access token. Anyone holding the full URL can run commands on this machine, so:
+
+- Do not paste it into issues, screenshots, chat or a shared document.
+- Rotate it after testing: `./stop.sh && rm secret-token.txt && ./setup.sh && ./start.sh` writes a new token and a new URL. The old URL stops working immediately.
+- Before connecting a work or shared account, narrow **Access Scope** in the Security tab and set the tools you do not want to `deny`.
+- Turn the tunnel off when you are done: `./stop.sh` tears down the Funnel handler with the process.
 
 ---
 

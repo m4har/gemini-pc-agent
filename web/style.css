@@ -292,6 +292,11 @@ fieldset textarea {
   max-width: 100%;
   min-width: 0;
 }
+fieldset.full { grid-column: 1 / -1; }
+fieldset input.state-ok { color: var(--ok); border-color: rgba(70, 200, 120, 0.45); }
+fieldset input.state-err { color: var(--danger); border-color: rgba(229, 83, 75, 0.45); }
+fieldset input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.74rem; letter-spacing: -0.01em; }
+fieldset input.mono:read-only { color: var(--text); background: rgba(255, 255, 255, 0.03); }
 .form-actions { grid-column: 1 / -1; display: flex; gap: 10px; flex-wrap: wrap; }
 /* `display:block` from a label wrapper stretched this inside form rows, where the badge
    is the only inline content and the label cell is full width. Keep badges inline. */
