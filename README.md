@@ -229,6 +229,8 @@ Changes are validated before they are written, and `POST /api/config/reset` rest
 
 ### Platform & Capabilities card
 
+![The Platform & Capabilities and Runtime & Service cards, filled in on a Linux host](docs/dashboard-platform-capabilities.png)
+
 This is the honest inventory of the current host, served by `GET /api/platform`:
 
 ```json
