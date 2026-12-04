@@ -46,6 +46,7 @@ HEARTBEAT_INTERVAL = 30
 
 # Set from runtime.json at startup.
 PORT = DEFAULT_PORT
+HOST = "127.0.0.1"
 
 
 def ignore_console_signals() -> None:
@@ -116,12 +117,12 @@ def spawn_server(port: int) -> subprocess.Popen:
     python = str(venv_python) if venv_python.exists() else sys.executable
     out = open(LOGS / "server.out.log", "a", encoding="utf-8")
     err = open(LOGS / "server.err.log", "a", encoding="utf-8")
-    log(f"starting MCP server on port {port} (python: {python})")
+    log(f"starting MCP server on {HOST}:{port} (python: {python})")
     # The port is passed as argv because env vars are not inherited.
     # creation_flags(new_group=True) plus start_new_session detaches the
     # child from any console, so a console control event cannot reach it.
     return subprocess.Popen(
-        [python, str(BASE / "server.py"), str(port)],
+        [python, str(BASE / "server.py"), str(port), HOST],
         cwd=str(BASE),
         stdout=out,
         stderr=err,
@@ -375,7 +376,7 @@ def write_heartbeat(server, tunnel, mode: str, port: int, admin=None, admin_port
 
 
 def main() -> int:
-    global PORT
+    global PORT, HOST
 
     ignore_console_signals()
 
@@ -394,6 +395,10 @@ def main() -> int:
         PORT = int(runtime.get("port") or DEFAULT_PORT)
     except (TypeError, ValueError):
         PORT = DEFAULT_PORT
+
+    # Bind address comes from config.json via start.sh. Default stays loopback so
+    # an old runtime.json without the key cannot silently widen the exposure.
+    HOST = str(runtime.get("host") or "127.0.0.1")
 
     # `target` is the port the tunnel should forward to.
     if target is None:

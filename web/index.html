@@ -482,7 +482,9 @@
         <form id="settingsForm" class="card form-grid">
           <fieldset>
             <legend>Server <span class="badge warn-bg">Restart Required</span></legend>
-            <label>Host <input name="server.host" type="text"></label>
+            <label>Host <input name="server.host" type="text" placeholder="127.0.0.1">
+              <small class="hint">127.0.0.1 = this machine only. 0.0.0.0 = every interface, including the LAN — the token in the URL is then the only thing standing between the internet and your PC.</small>
+            </label>
             <label>MCP Port <input name="server.port" type="number" min="1024" max="65535"></label>
             <label>Session Idle Timeout (sec) <input name="server.session_idle_timeout" type="number" min="60"></label>
             <label>Max Output Chars <input name="server.max_output_chars" type="number" min="1000"></label>
@@ -498,6 +500,9 @@
               </select>
             </label>
             <label>Target Port <input name="tunnel.target_port" type="number" min="1024" max="65535"></label>
+            <label>Public HTTPS Port <input name="tunnel.https_port" type="number" min="443" max="65535">
+              <small class="hint">443 by default. Set 8443 when something else on this machine already owns 443 (Caddy, nginx) — Tailscale Funnel will serve on that port instead of fighting for it.</small>
+            </label>
             <label>Expose
               <select name="tunnel.expose">
                 <option value="public">public (Tailscale Funnel)</option>

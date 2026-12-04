@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -127,6 +128,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "mode": "tailscale",  # tailscale | cloudflare | none
         "target_port": 8767,
         "expose": "public",  # public (Funnel) | private (Tailscale Serve)
+        "https_port": 443,  # Funnel/Serve port; change when something else owns 443
     },
     "auth": {
         "enabled": True,
@@ -207,6 +209,18 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
 
     # Admin dashboard must NEVER bind externally.
     admin["host"] = "127.0.0.1"
+
+    # The MCP server may bind wider, but only to a literal IP or "localhost" --
+    # a value the resolver turns into "all interfaces" ("" or "*") is refused,
+    # because that is how an agent ends up public by accident.
+    server_host = str(server.get("host") or "127.0.0.1").strip()
+    if server_host not in ("127.0.0.1", "localhost", "0.0.0.0", "::1") and not re.fullmatch(
+        r"\d{1,3}(?:\.\d{1,3}){3}", server_host
+    ):
+        raise ValueError(
+            f"server.host ({server_host!r}) must be an IP address or localhost"
+        )
+    server["host"] = server_host
 
     server_port = int(server.get("port", 8767))
     target_port = int(tunnel.get("target_port", server_port))

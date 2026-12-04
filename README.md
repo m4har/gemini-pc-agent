@@ -221,11 +221,24 @@ Everything the agent does is configurable from the dashboard at `http://127.0.0.
 Four cards, all writing through `/api/config`:
 
 - **Server** — MCP host and port, the public base URL, and the policy default.
-- **Tunnel** — `tailscale` / `cloudflare` / `none`, plus `expose: public | private` (funnel vs. tailnet-only).
+- **Tunnel** — `tailscale` / `cloudflare` / `none`, `expose: public | private` (funnel vs. tailnet-only), and `https_port` (default `443`).
 - **Admin Dashboard** — enable it, set its port, toggle TOTP. The form refuses `admin.port == server.port` and says so; this is the one setting the backend will not accept.
 - **Logging & Default Policy** — audit retention and whether new tools start allowed or denied.
 
 Changes are validated before they are written, and `POST /api/config/reset` restores the defaults. Nothing restarts automatically: the dashboard tells you the change is saved, and the **Runtime & Service** card has the restart button.
+
+### When something else already owns port 443
+
+Tailscale Funnel and Serve terminate TLS on port 443 by default. If the machine already serves HTTPS there (Caddy, nginx, another reverse proxy), Tailscale cannot bind it and the public URL answers with that other service instead of the agent. Set **Tunnel → Public HTTPS Port** to `8443` in the dashboard, save, and restart. Tailscale will print the new URL as `https://<host>.<tailnet>.ts.net:8443`, and `start.sh` picks the port up from `config.json` on every start (it also tears down a stale handler on 443 so a previous run cannot linger).
+
+Verify with:
+
+```bash
+curl -s https://<host>.<tailnet>.ts.net:8443/health
+# {"status":"ok","server":"LinuxPCAgent", ..., "auth":"bearer-token","tools":54,...}
+```
+
+The MCP client URL becomes `https://<host>.<tailnet>.ts.net:8443/<token>/mcp`; `start.sh` prints it in its summary as `MCP_Endpoint`.
 
 ### Platform & Capabilities card
 

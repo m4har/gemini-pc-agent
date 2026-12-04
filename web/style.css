@@ -422,3 +422,14 @@ fieldset textarea {
   .caps-reason { grid-column: 1 / -1; }
   .kv-row { grid-template-columns: 1fr; gap: 2px; }
 }
+
+/* Field-level explanation. Sits under its input, so it must not inherit the
+   label's bold/uppercase treatment. */
+.hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--muted);
+}

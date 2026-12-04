@@ -71,10 +71,12 @@ from pathlib import Path
 
 defaults = {
     "port": 8767,
+    "host": "127.0.0.1",
     "mode": "tailscale",
     "expose": "public",
     "admin_enabled": True,
     "admin_port": 8768,
+    "https_port": 443,
 }
 path = Path(sys.argv[1])
 if path.exists():
@@ -87,6 +89,8 @@ if path.exists():
     admin = raw.get("admin") or {}
     if server.get("port"):
         defaults["port"] = int(server["port"])
+    if server.get("host"):
+        defaults["host"] = str(server["host"])
     if tunnel.get("mode"):
         defaults["mode"] = str(tunnel["mode"])
     if tunnel.get("expose") in ("public", "private"):
@@ -95,18 +99,23 @@ if path.exists():
         defaults["admin_enabled"] = bool(admin["enabled"])
     if admin.get("port"):
         defaults["admin_port"] = int(admin["port"])
+    if tunnel.get("https_port"):
+        defaults["https_port"] = int(tunnel["https_port"])
 print(
     f"{defaults['port']} {defaults['mode']} {defaults['expose']} "
-    f"{1 if defaults['admin_enabled'] else 0} {defaults['admin_port']}"
+    f"{1 if defaults['admin_enabled'] else 0} {defaults['admin_port']} "
+    f"{defaults['host']} {defaults['https_port']}"
 )
 PY
 }
 
-read -r CFG_PORT CFG_MODE CFG_EXPOSE CFG_ADMIN_ENABLED CFG_ADMIN_PORT <<EOF
+read -r CFG_PORT CFG_MODE CFG_EXPOSE CFG_ADMIN_ENABLED CFG_ADMIN_PORT CFG_HOST CFG_HTTPS_PORT <<EOF
 $(read_config)
 EOF
 
 PORT="${PORT_OVERRIDE:-$CFG_PORT}"
+HOST="${CFG_HOST:-127.0.0.1}"
+HTTPS_PORT="${CFG_HTTPS_PORT:-443}"
 MODE="${MODE_OVERRIDE:-$CFG_MODE}"
 EXPOSE="$CFG_EXPOSE"
 ADMIN_ENABLED="$CFG_ADMIN_ENABLED"
@@ -178,8 +187,13 @@ PY
     done
 
     if [ "$MODE" = "tailscale" ] && command -v tailscale >/dev/null 2>&1; then
-        tailscale funnel --https=443 off >/dev/null 2>&1 || true
-        tailscale serve --https=443 off >/dev/null 2>&1 || true
+        # Take down both the configured port and the default 443: an older run
+        # may have left a handler on 443 that competes with whatever else the
+        # machine serves there.
+        for _p in 443 "$HTTPS_PORT"; do
+            tailscale funnel --https="$_p" off >/dev/null 2>&1 || true
+            tailscale serve --https="$_p" off >/dev/null 2>&1 || true
+        done
         echo "  tailscale funnel/serve off"
     fi
 
@@ -414,7 +428,7 @@ PY
         fi
         local sub="funnel"
         [ "$EXPOSE" = "private" ] && sub="serve"
-        tailscale "$sub" --bg "$PORT" >/dev/null 2>&1 || true
+        tailscale "$sub" --https="$HTTPS_PORT" --bg "$PORT" >/dev/null 2>&1 || true
         sleep 2
         public="$(public_url)"
         if [ -z "$public" ]; then
@@ -454,7 +468,7 @@ PY
     # The watchdog reads this file, not the environment: a detached process on
     # any OS may not inherit it.
     GEMINI_AGENT_TOKEN="$token" MODE="$MODE" EXPOSE="$EXPOSE" PORT="$PORT" \
-        ADMIN_ENABLED="$ADMIN_ENABLED" ADMIN_PORT="$ADMIN_PORT" \
+        HOST="$HOST" ADMIN_ENABLED="$ADMIN_ENABLED" ADMIN_PORT="$ADMIN_PORT" \
         "$PYTHON" - "$RUNTIME_FILE" <<'PY'
 import json
 import os
@@ -465,6 +479,7 @@ payload = {
     "expose": os.environ["EXPOSE"],
     "target": int(os.environ["PORT"]),
     "port": int(os.environ["PORT"]),
+    "host": os.environ["HOST"],
     "token": os.environ["GEMINI_AGENT_TOKEN"],
     "admin_enabled": os.environ["ADMIN_ENABLED"] == "1",
     "admin_port": int(os.environ["ADMIN_PORT"]),
@@ -558,7 +573,7 @@ PY
     echo "===SUMMARY==="
     echo "Mode: $MODE"
     echo "Watchdog: running  PID=$watchdog_pid"
-    echo "MCP_Server: running  PID=${server_pid:-unknown}  port=$PORT"
+    echo "MCP_Server: running  PID=${server_pid:-unknown}  ${HOST}:${PORT}"
     if [ "$ADMIN_ENABLED" = "1" ]; then
         echo "Admin_UI: running  PID=${admin_pid:-unknown}  http://127.0.0.1:$ADMIN_PORT (localhost only)"
     fi
