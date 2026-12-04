@@ -292,8 +292,15 @@ fieldset textarea {
   max-width: 100%;
   min-width: 0;
 }
+fieldset.full { grid-column: 1 / -1; }
+fieldset input.state-ok { color: var(--ok); border-color: rgba(70, 200, 120, 0.45); }
+fieldset input.state-err { color: var(--danger); border-color: rgba(229, 83, 75, 0.45); }
+fieldset input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.74rem; letter-spacing: -0.01em; }
+fieldset input.mono:read-only { color: var(--text); background: rgba(255, 255, 255, 0.03); }
 .form-actions { grid-column: 1 / -1; display: flex; gap: 10px; flex-wrap: wrap; }
-.badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 0.72rem; margin-left: 6px; }
+/* `display:block` from a label wrapper stretched this inside form rows, where the badge
+   is the only inline content and the label cell is full width. Keep badges inline. */
+.badge { display: inline-block; width: fit-content; padding: 2px 7px; border-radius: 999px; font-size: 0.72rem; margin-left: 6px; vertical-align: middle; }
 .warn-bg { background: rgba(245, 158, 11, 0.2); color: var(--warn); }
 .ok-bg { background: rgba(34, 197, 94, 0.2); color: var(--ok); }
 .banner {
@@ -328,4 +335,106 @@ fieldset textarea {
   .nav-btn { padding: 7px 10px; font-size: 0.82rem; }
   .main { padding: 16px; }
   .spark-row, .inline-3, .inline-2 { grid-template-columns: 1fr; }
+}
+
+/* Capabilities & Platform */
+.caps-summary {
+  color: var(--muted);
+  font-size: 0.82rem;
+  margin-bottom: 10px;
+  word-break: break-word;
+}
+.caps-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(62vh, 640px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+.caps-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.1fr) 130px minmax(0, 2fr);
+  align-items: center;
+  gap: 10px;
+  padding: 7px 2px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.5);
+  font-size: 0.84rem;
+}
+.caps-row:last-child { border-bottom: 0; }
+.caps-name {
+  font-family: ui-monospace, Consolas, monospace;
+  word-break: break-word;
+}
+.caps-reason {
+  color: var(--muted);
+  font-size: 0.8rem;
+  word-break: break-word;
+}
+.caps-note { margin-top: 14px; line-height: 1.5; }
+
+.state-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+.state-available { background: rgba(34, 197, 94, 0.2); color: var(--ok); }
+.state-needs-package { background: rgba(245, 158, 11, 0.2); color: var(--warn); }
+.state-needs-grant { background: rgba(245, 158, 11, 0.2); color: var(--warn); }
+.state-unsupported { background: rgba(148, 163, 184, 0.16); color: var(--muted); }
+
+.kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+.kv-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 190px) minmax(0, 1fr);
+  gap: 10px;
+  padding: 7px 2px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.5);
+  font-size: 0.84rem;
+}
+.kv-row:last-child { border-bottom: 0; }
+.kv-key { color: var(--muted); }
+.kv-val {
+  font-family: ui-monospace, Consolas, monospace;
+  word-break: break-all;
+}
+
+/* The summary is the answer to "can this host do the job?" — do not let it read as fine print. */
+.caps-summary {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+@media (max-width: 640px) {
+  .caps-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .caps-reason { grid-column: 1 / -1; }
+  .kv-row { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* Field-level explanation. Sits under its input, so it must not inherit the
+   label's bold/uppercase treatment. */
+.hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--muted);
 }

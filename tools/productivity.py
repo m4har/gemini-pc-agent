@@ -11,8 +11,8 @@ from typing import Any, Literal
 
 from mcp.server.fastmcp import Image
 from mcp.types import ToolAnnotations
-from PIL import ImageGrab
 
+import agent_platform
 import config as cfg
 import security
 
@@ -20,7 +20,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 LOGS_DIR = BASE_DIR / "logs"
 SHOTS_DIR = BASE_DIR / "shots"
 CLIP_HISTORY_FILE = LOGS_DIR / "clipboard-history.json"
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
@@ -54,32 +53,6 @@ def record_clipboard_entry(text: str, source: str = "clipboard") -> None:
         pass
 
 
-def send_windows_toast(title: str, message: str) -> tuple[bool, str]:
-    safe_title = title.replace("'", "''")[:120]
-    safe_msg = message.replace("'", "''")[:400]
-    ps_script = (
-        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
-        "$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
-        "[Windows.UI.Notifications.ToastTemplateType]::ToastText02); "
-        "$nodes = $t.GetElementsByTagName('text'); "
-        f"$nodes.Item(0).AppendChild($t.CreateTextNode('{safe_title}')) > $null; "
-        f"$nodes.Item(1).AppendChild($t.CreateTextNode('{safe_msg}')) > $null; "
-        "$toast = [Windows.UI.Notifications.ToastNotification]::new($t); "
-        "$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Gemini PC Agent'); "
-        "$notifier.Show($toast)"
-    )
-    proc = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        creationflags=CREATE_NO_WINDOW,
-    )
-    if proc.returncode == 0:
-        return True, "Windows toast sent"
-    return False, (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
-
-
 def send_notification(title: str, message: str, channel: str = "auto") -> tuple[bool, str]:
     provider = channel.lower()
     if provider == "auto":
@@ -87,8 +60,8 @@ def send_notification(title: str, message: str, channel: str = "auto") -> tuple[
         if provider == "none":
             provider = "windows"
 
-    if provider == "windows":
-        return send_windows_toast(title, message)
+    if provider in ("windows", "desktop"):
+        return agent_platform.current().notify(title, message)
 
     if provider == "ntfy":
         topic = str(cfg.get("features.notifications.topic", "") or "").strip()
@@ -158,9 +131,9 @@ def register(mcp) -> None:
     @mcp.tool(annotations=RO, structured_output=False)
     def clipboard_image() -> Image:
         """Capture an image currently stored on the Windows clipboard so you can see it."""
-        grabbed = ImageGrab.grabclipboard()
-        if grabbed is None or isinstance(grabbed, list):
-            raise RuntimeError("No bitmap image currently on the Windows clipboard.")
+        grabbed = agent_platform.current().clipboard_image()
+        if isinstance(grabbed, agent_platform.Unavailable):
+            raise RuntimeError(grabbed.message())
         SHOTS_DIR.mkdir(parents=True, exist_ok=True)
         out = SHOTS_DIR / f"clip_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
         grabbed.save(out, format="PNG")

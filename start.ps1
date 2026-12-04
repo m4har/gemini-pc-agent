@@ -327,7 +327,7 @@ if (Test-Path $VenvPython) {
             $major = [int]($mcpVer -split '\.')[0]
             if ($major -ge 2) {
                 Write-Error "The project venv has mcp $mcpVer, but this server needs mcp 1.x (FastMCP). Fix with:"
-                Write-Error "  .\.venv\Scripts\python.exe -m pip install -r requirements.txt --force-reinstall"
+                Write-Error "  .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-windows.txt --force-reinstall"
                 exit 1
             }
         }
@@ -338,7 +338,7 @@ if (Test-Path $VenvPython) {
     Write-Warning "No project venv found at .venv - falling back to the system Python."
     Write-Warning "Create it to avoid dependency drift:"
     Write-Warning "  python -m venv .venv"
-    Write-Warning "  .\.venv\Scripts\python.exe -m pip install -r requirements.txt"
+    Write-Warning "  .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-windows.txt"
 }
 
 # --- watchdog ----------------------------------------------------------------

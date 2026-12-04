@@ -56,6 +56,7 @@
         </button>
         <button class="nav-btn" data-tab="tools" data-i18n="nav_tools">Tools (54)</button>
         <button class="nav-btn" data-tab="mcpext" data-i18n="nav_mcpext">External MCP</button>
+        <button class="nav-btn" data-tab="connect" data-i18n="nav_connect">Connect Gemini</button>
         <button class="nav-btn" data-tab="security" data-i18n="nav_security">Security &amp; Undo</button>
         <button class="nav-btn" data-tab="gallery" data-i18n="nav_gallery">Gallery &amp; Jobs</button>
         <button class="nav-btn" data-tab="prompts" data-i18n="nav_prompts">Prompts &amp; Memory</button>
@@ -264,6 +265,54 @@
       </section>
 
       <!-- TAB 4: SECURITY & UNDO -->
+      <section id="tab-connect" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <span data-i18n="connect_head">MCP Endpoint for Gemini Web</span>
+            <span class="spacer"></span>
+            <button id="connectRefreshBtn" class="btn-mini" data-i18n="btn_refresh">Refresh</button>
+          </div>
+          <p class="muted" data-i18n="connect_intro">
+            Gemini Web talks to this agent as a custom MCP app. Nothing is installed on the Gemini
+            side and no Google account is stored here: the URL below carries the access token.
+          </p>
+          <div class="form-grid">
+            <fieldset class="full">
+              <legend data-i18n="connect_leg_endpoint">Endpoint</legend>
+              <label>Public MCP URL <input id="connectUrl" class="mono" type="text" readonly placeholder="(tunnel is off: no public URL yet)"></label>
+              <label>Local MCP URL <input id="connectUrlLocal" class="mono" type="text" readonly></label>
+            </fieldset>
+            <fieldset class="full">
+              <legend data-i18n="connect_leg_status">Status</legend>
+              <label>Public tunnel <input id="connectPublic" type="text" readonly></label>
+              <label>Local server <input id="connectLocal" type="text" readonly></label>
+            </fieldset>
+          </div>
+          <div class="form-actions">
+            <button id="connectCopyBtn" class="btn primary" data-i18n="connect_copy">Copy Public MCP URL</button>
+            <button id="connectCopyLocalBtn" class="btn ghost" data-i18n="connect_copy_local">Copy Local URL</button>
+            <a class="btn ghost" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" data-i18n="connect_open">Open Gemini</a>
+          </div>
+          <p class="muted small" id="connectCopyNote"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span data-i18n="connect_steps_head">Setup in Gemini Web</span></div>
+          <ol class="step-list">
+            <li data-i18n="connect_step1">Open gemini.google.com and sign in with the Google account you want to use.</li>
+            <li data-i18n="connect_step2">Go to Settings, then Connected Apps, then Custom apps, then Add a custom app.</li>
+            <li data-i18n="connect_step3">Paste the Public MCP URL above and save it.</li>
+            <li data-i18n="connect_step4">Approve the connection. Gemini can now list and call the enabled PC tools.</li>
+            <li data-i18n="connect_step5">Ask Gemini to run a harmless tool first, for example get_system_info, and check this dashboard's Audit Log.</li>
+          </ol>
+          <p class="muted small" data-i18n="connect_notes">
+            The URL is a secret: anyone who has it can drive this machine, so rotate the MCP token
+            if it leaks. Keep the tunnel off when you are not testing, and narrow Access Scope in
+            the Security tab before connecting a shared or work account.
+          </p>
+        </div>
+      </section>
+
       <section id="tab-security" class="tab-panel">
         <form id="scopeForm" class="card">
           <div class="card-head">
@@ -482,7 +531,9 @@
         <form id="settingsForm" class="card form-grid">
           <fieldset>
             <legend>Server <span class="badge warn-bg">Restart Required</span></legend>
-            <label>Host <input name="server.host" type="text"></label>
+            <label>Host <input name="server.host" type="text" placeholder="127.0.0.1">
+              <small class="hint">127.0.0.1 = this machine only. 0.0.0.0 = every interface, including the LAN — the token in the URL is then the only thing standing between the internet and your PC.</small>
+            </label>
             <label>MCP Port <input name="server.port" type="number" min="1024" max="65535"></label>
             <label>Session Idle Timeout (sec) <input name="server.session_idle_timeout" type="number" min="60"></label>
             <label>Max Output Chars <input name="server.max_output_chars" type="number" min="1000"></label>
@@ -498,6 +549,9 @@
               </select>
             </label>
             <label>Target Port <input name="tunnel.target_port" type="number" min="1024" max="65535"></label>
+            <label>Public HTTPS Port <input name="tunnel.https_port" type="number" min="443" max="65535">
+              <small class="hint">443 by default. Set 8443 when something else on this machine already owns 443 (Caddy, nginx) — Tailscale Funnel will serve on that port instead of fighting for it.</small>
+            </label>
             <label>Expose
               <select name="tunnel.expose">
                 <option value="public">public (Tailscale Funnel)</option>
@@ -508,7 +562,9 @@
 
           <fieldset>
             <legend>Admin Dashboard</legend>
-            <label>Bind Host (locked) <input name="admin.host" type="text" readonly></label>
+            <label>Bind Host <input name="admin.host" type="text" placeholder="127.0.0.1">
+              <small class="hint">127.0.0.1 keeps the dashboard local. 0.0.0.0 or a literal interface IP (e.g. the Tailscale address) makes it reachable from other machines — the token becomes the only barrier. It is still never proxied through the tunnel.</small>
+            </label>
             <label>Admin Port <span class="badge warn-bg">Restart</span> <input name="admin.port" type="number" min="1024" max="65535"></label>
             <label>Auto-Lock Idle Timeout (min) <input name="admin.session_minutes" type="number" min="5"></label>
           </fieldset>
@@ -532,6 +588,37 @@
             <button type="button" id="resetCfgBtn" class="btn ghost" data-i18n="settings_reset_btn">Reset Defaults</button>
           </div>
         </form>
+
+        <div class="card">
+          <div class="card-head">
+            <span>Platform &amp; Capabilities</span>
+            <div class="controls">
+              <button type="button" id="capsRefreshBtn" class="btn ghost">Refresh</button>
+            </div>
+          </div>
+          <div id="capsSummary" class="caps-summary"></div>
+          <div id="capsGrid" class="caps-grid">
+            <div class="muted">Loading capabilities...</div>
+          </div>
+          <div class="caps-note muted">
+            <code>available</code> means this host can do it now. <code>needs-package</code> means a package must be installed, <code>needs-grant</code> means a permission must be granted. <code>unsupported</code> means this OS cannot do it.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span>Runtime &amp; Service</span>
+            <div class="controls">
+              <button class="btn ghost" data-svc="start">Start</button>
+              <button class="btn ghost" data-svc="stop">Stop</button>
+              <button class="btn ghost" data-svc="restart">Restart</button>
+              <button class="btn ghost" id="autostartToggleBtn">Toggle Autostart</button>
+            </div>
+          </div>
+          <div id="runtimeInfo" class="kv-list">
+            <div class="muted">Loading runtime info...</div>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 6: AUDIT LOG -->

@@ -15,12 +15,106 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
+import sys
 import threading
 from pathlib import Path
 from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "config.json"
+
+
+def _platform_family() -> str:
+    """The OS family the protected-path defaults are written for.
+
+    Read from `AGENT_PLATFORM` first so a test can pin it, exactly like the
+    backend selection in `agent_platform`. Kept local rather than importing the
+    backend: `config` is imported by modules the backend itself imports.
+    """
+    override = os.environ.get("AGENT_PLATFORM", "").strip().lower()
+    if override in {"windows", "macos", "linux"}:
+        return override
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+# Entries that are directory *names* apply on every platform: they name a place
+# no file tool should ever reach, wherever it is mounted.
+_PORTABLE_DENYLIST: tuple[str, ...] = (
+    ".git",
+    ".ssh",
+    "secret-token.txt",
+    "admin-token.txt",
+    "admin-totp.txt",
+    "WSA-Data",
+)
+
+# Absolute-prefix entries are per-OS. Windows keeps the three it always had.
+_DENYLIST_BY_OS: dict[str, tuple[str, ...]] = {
+    "windows": (
+        "C:\\Windows\\System32",
+        "C:\\Program Files",
+        "C:\\Program Files (x86)",
+    ),
+    "macos": (
+        "/System",
+        "/Library",
+        "/private/var/db",
+        "/usr/bin",
+        "/usr/sbin",
+    ),
+    "linux": (
+        "/etc",
+        "/usr",
+        "/boot",
+        "/sys",
+        "/proc",
+        "/dev",
+        "/var/lib",
+    ),
+}
+
+
+def default_path_denylist(platform: str | None = None) -> list[str]:
+    """The denylist a fresh install starts with on `platform`.
+
+    Only the *default*: once `config.json` exists the list in it is what the
+    user edits, and it is never rewritten behind their back.
+    """
+    family = (platform or _platform_family()).strip().lower()
+    return [*_DENYLIST_BY_OS.get(family, ()), *_PORTABLE_DENYLIST]
+
+
+# Windows-only: the destructive disk commands a Windows shell exposes.
+_WINDOWS_COMMAND_DENYLIST: tuple[str, ...] = (
+    "(?i)\\bdiskpart\\b",
+    "(?i)\\bcipher\\s+/w",
+    "(?i)\\bformat\\s+[a-z]:",
+    "(?i)Remove-Item\\b.*-Recurse\\b.*[a-z]:\\\\($|\\s|[\"'])",
+)
+
+# POSIX-only: the same class of mistake, spelled the way POSIX spells it.
+_POSIX_COMMAND_DENYLIST: tuple[str, ...] = (
+    "(?i)\\bmkfs(\\.\\w+)?\\b",
+    "(?i)\\bdd\\b.*\\bof=/dev/(sd|nvme|hd|vd|disk)",
+    "(?i)\\brm\\s+(-[a-z]*[rf][a-z]*\\s+)+(/|/\\*|/usr|/etc|/boot|/home)(\\s|$)",
+    "(?i)\\b(shutdown|reboot|halt|poweroff)\\b",
+    "(?i)\\bchmod\\s+(-R\\s+)?777\\s+/(\\s|$)",
+    "(?i):\\s*\\(\\s*\\)\\s*\\{.*:\\s*\\|\\s*:",
+)
+
+
+def default_command_denylist(platform: str | None = None) -> list[str]:
+    """Regex denylist of commands a fresh install refuses to run."""
+    family = (platform or _platform_family()).strip().lower()
+    if family == "windows":
+        return list(_WINDOWS_COMMAND_DENYLIST)
+    return [*_POSIX_COMMAND_DENYLIST, *_WINDOWS_COMMAND_DENYLIST]
+
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "version": 1,
@@ -34,6 +128,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "mode": "tailscale",  # tailscale | cloudflare | none
         "target_port": 8767,
         "expose": "public",  # public (Funnel) | private (Tailscale Serve)
+        "https_port": 443,  # Funnel/Serve port; change when something else owns 443
     },
     "auth": {
         "enabled": True,
@@ -51,23 +146,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "default_policy": "allow",  # Fase 0 default preserves existing 23 tools; tightened in F2
         "tool_policy": {},
         "path_allowlist": [],
-        "path_denylist": [
-            "C:\\Windows\\System32",
-            "C:\\Program Files",
-            "C:\\Program Files (x86)",
-            ".git",
-            ".ssh",
-            "secret-token.txt",
-            "admin-token.txt",
-            "admin-totp.txt",
-            "WSA-Data",
-        ],
-        "command_denylist_regex": [
-            "(?i)\\bdiskpart\\b",
-            "(?i)\\bcipher\\s+/w",
-            "(?i)\\bformat\\s+[a-z]:",
-            "(?i)Remove-Item\\b.*-Recurse\\b.*[a-z]:\\\\($|\\s|[\"'])",
-        ],
+        "path_denylist": default_path_denylist(),
+        "command_denylist_regex": default_command_denylist(),
         "rate_limit": {
             "per_minute": 60,
             "per_hour": 300,
@@ -127,8 +207,22 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
     server = cfg.setdefault("server", {})
     tunnel = cfg.setdefault("tunnel", {})
 
-    # Admin dashboard must NEVER bind externally.
-    admin["host"] = "127.0.0.1"
+    # Both listeners accept only a literal address. A value the resolver turns
+    # into "all interfaces" ("" or "*") is refused, because that is how an agent
+    # ends up public by accident.
+    def _literal_host(value: object, default: str, field: str) -> str:
+        host = str(value or default).strip()
+        if host in ("127.0.0.1", "localhost", "0.0.0.0", "::1", "::"):
+            return host
+        if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+            return host
+        raise ValueError(f"{field} ({host!r}) must be an IP address or localhost")
+
+    server["host"] = _literal_host(server.get("host"), "127.0.0.1", "server.host")
+
+    # The dashboard defaults to loopback and is never proxied through the
+    # tunnel; widening it is an explicit, validated choice (admin.host).
+    admin["host"] = _literal_host(admin.get("host"), "127.0.0.1", "admin.host")
 
     server_port = int(server.get("port", 8767))
     target_port = int(tunnel.get("target_port", server_port))

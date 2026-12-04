@@ -1,7 +1,9 @@
 """Windows UI Automation tools (F-409): inspect_ui, click_element.
 
-Uses built-in .NET UIAutomationClient via PowerShell with CREATE_NO_WINDOW
-(zero extra Python dependencies required).
+Uses the built-in .NET UIAutomationClient through PowerShell, with the
+console window suppressed through the platform seam. Windows only: the same
+.NET assemblies do not exist on macOS or Linux, so those hosts get a plain
+`UNAVAILABLE:` line naming what is missing.
 """
 
 from __future__ import annotations
@@ -10,12 +12,11 @@ import json
 import subprocess
 from typing import Any
 
-import pyautogui
 from mcp.types import ToolAnnotations
 
+import agent_platform
 import security
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
@@ -112,7 +113,7 @@ def _query_ui_elements(window_title: str = "", max_elements: int = 80) -> dict[s
         encoding="utf-8",
         errors="replace",
         timeout=20,
-        creationflags=CREATE_NO_WINDOW,
+        **agent_platform.current().hidden_console_kwargs(),
     )
     raw = (proc.stdout or "").strip()
     if not raw:
@@ -185,8 +186,12 @@ def register(mcp) -> None:
             return f"ERROR: UI element matching {name!r} not found in window {data.get('window', '?')!r}"
 
         cx, cy = int(match["cx"]), int(match["cy"])
-        pyautogui.moveTo(cx, cy, duration=0.12)
-        pyautogui.click(clicks=2 if double else 1, interval=0.08)
+        click = agent_platform.MouseClick(
+            button="left", clicks=2 if double else 1, double=bool(double), interval=0.08
+        )
+        result = agent_platform.current().mouse_click(cx, cy, click)
+        if isinstance(result, agent_platform.Unavailable):
+            return result.message()
         security.audit_log(
             "click_element",
             f"window={data.get('window', '')!r} type={match['type']} name={match['name']!r} at=({cx},{cy})",

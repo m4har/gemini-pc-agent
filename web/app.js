@@ -488,6 +488,130 @@
     }
   }
 
+  // --- Platform & capabilities (Settings tab) ---
+  let autostartEnabled = false;
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatUptime(val) {
+    if (val == null || val === "") return "—";
+    if (typeof val !== "number") return String(val);
+    const total = Math.max(0, Math.floor(val));
+    const d = Math.floor(total / 86400);
+    const h = Math.floor((total % 86400) / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (d) return `${d}d ${h}h ${m}m`;
+    if (h) return `${h}h ${m}m`;
+    if (m) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
+  function renderRuntimeInfo(rows) {
+    $("runtimeInfo").innerHTML = rows.map((row) =>
+      `<div class="kv-row">
+        <span class="kv-key">${escapeHtml(row[0])}</span>
+        <span class="kv-val">${escapeHtml(row[1])}</span>
+      </div>`
+    ).join("");
+  }
+
+  async function loadPlatform() {
+    const grid = $("capsGrid");
+    const summaryEl = $("capsSummary");
+    try {
+      const r = await api("/api/platform");
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+
+      const p = data.platform || {};
+      const caps = Array.isArray(data.capabilities) ? data.capabilities : [];
+
+      let summary = data.summary || {};
+      if (!Object.keys(summary).length) {
+        summary = {};
+        for (const c of caps) {
+          const k = String(c.state || "unsupported");
+          summary[k] = (summary[k] || 0) + 1;
+        }
+      }
+      const order = ["available", "needs-package", "needs-grant", "unsupported"];
+      const parts = order
+        .filter((k) => Number(summary[k]) > 0)
+        .map((k) => `${Number(summary[k])} ${k}`);
+      Object.keys(summary).forEach((k) => {
+        if (!order.includes(k) && Number(summary[k]) > 0) parts.push(`${Number(summary[k])} ${k}`);
+      });
+      summaryEl.textContent = parts.length ? parts.join(" · ") : "No capabilities reported.";
+
+      if (!caps.length) {
+        grid.innerHTML = `<div class="muted">No capabilities reported by the backend.</div>`;
+      } else {
+        grid.innerHTML = caps.map((c) => {
+          const state = String(c.state || "unsupported");
+          const stateClass = "state-" + state.replace(/[^a-z0-9-]/gi, "");
+          const reason = c.reason ? escapeHtml(c.reason) : "";
+          const fix = c.remediation ? ` → ${escapeHtml(c.remediation)}` : "";
+          return `<div class="caps-row">
+            <span class="caps-name">${escapeHtml(c.name)}</span>
+            <span class="state-badge ${stateClass}">${escapeHtml(state)}</span>
+            <span class="caps-reason">${reason}${fix}</span>
+          </div>`;
+        }).join("");
+      }
+
+      // Ports/PID/uptime/autostart are not guaranteed in /api/platform;
+      // /api/status always reports them, so fall back to it.
+      let status = {};
+      try {
+        const sr = await api("/api/status");
+        if (sr.ok) status = await sr.json();
+      } catch {}
+      const cs = status.config_summary || {};
+      const st = status.state || {};
+      const pick = (...vals) => {
+        for (const v of vals) {
+          if (v !== undefined && v !== null && v !== "") return v;
+        }
+        return "—";
+      };
+      const auto = typeof p.autostart_enabled === "boolean"
+        ? p.autostart_enabled
+        : (typeof status.autostart_enabled === "boolean" ? status.autostart_enabled : null);
+      autostartEnabled = auto === true;
+
+      renderRuntimeInfo([
+        ["Platform", `${pick(p.label, p.name)} (${pick(p.family, p.name)})`],
+        ["Python", pick(p.python)],
+        ["Venv", pick(p.venv)],
+        ["Server Port", pick(p.server_port, p.mcp_port, cs.server_port)],
+        ["Admin Port", pick(p.admin_port, cs.admin_port)],
+        ["PID", pick(p.pid, p.admin_pid, st.admin_pid)],
+        ["Uptime", formatUptime(pick(p.uptime, p.uptime_seconds, st.uptime, st.uptime_seconds))],
+        ["Autostart", auto === null ? "—" : (auto ? "ON" : "OFF")],
+        ["Launcher", pick(p.launcher)],
+      ]);
+    } catch (err) {
+      summaryEl.textContent = "";
+      grid.innerHTML = `<div class="muted">Failed to load platform: ${escapeHtml(err && err.message ? err.message : "unknown error")}</div>`;
+      $("runtimeInfo").innerHTML = `<div class="muted">Runtime info unavailable.</div>`;
+    }
+  }
+
+  async function runService(action) {
+    const r = await api(`/api/service/${encodeURIComponent(action)}`, { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) showToast(`Service ${action} failed: ${d.error || r.status}`);
+    else showToast(d.message || `Service ${action} sent.`);
+  }
+
   // --- Audit tab ---
   async function loadAudit() {
     const q = encodeURIComponent($("auditQuery").value.trim());
@@ -826,6 +950,7 @@
     approvals: ["Approval Queue", "Live authorization for tools set to 'ask'"],
     tools: ["Tool Policies", "Configure allow / ask / deny per tool with instant hot-reload"],
     mcpext: ["External MCP Hub", "Bridge external MCP servers (Obsidian, Blender, Notion, SQLite, etc.)"],
+    connect: ["Connect Gemini Web", "MCP endpoint, live tunnel status and setup steps for gemini.google.com"],
     security: ["Security & Undo", "Access scope, path sandbox, command denylist, rate limit, TOTP & snapshot restore"],
     gallery: ["Gallery, Jobs & Command History", "Screenshot previews, long-running jobs & command re-run"],
     prompts: ["Prompts & Memory", "Reusable prompts, persistent memory.md & session export"],
@@ -834,6 +959,117 @@
     audit: ["Audit Log", "Complete history of mutating agent actions"],
     logs: ["System Logs", "Tail server, watchdog, admin & tunnel logs"],
   };
+
+  function tOr(key, fallback) {
+    const t = window.I18N ? window.I18N.t : null;
+    if (!t) return fallback;
+    const v = t(key);
+    return v && v !== key ? v : fallback;
+  }
+
+  async function copyText(text, noteKey) {
+    const note = $("connectCopyNote");
+    if (!text) {
+      note.textContent = tOr("connect_no_url", "No public URL yet: the tunnel is off or has not been started.");
+      note.style.color = "var(--danger, #e5534b)";
+      return;
+    }
+    // The dashboard is usually reached over plain http on a LAN or tailnet IP,
+    // which is not a secure context, so navigator.clipboard may be missing or
+    // denied. Fall back to a hidden textarea and execCommand.
+    const fallbackCopy = () => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      let ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (err) {
+        ok = false;
+      }
+      ta.remove();
+      const sel = window.getSelection && window.getSelection();
+      if (sel && sel.removeAllRanges) sel.removeAllRanges();
+      return ok;
+    };
+
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (err) {
+      ok = false;
+    }
+    if (!ok) ok = fallbackCopy();
+
+    if (ok) {
+      note.style.color = "";
+      note.textContent = tOr("connect_copied", "Copied to clipboard.");
+    } else {
+      note.style.color = "var(--danger, #e5534b)";
+      note.textContent = "Select the field and press Ctrl+C: clipboard is blocked in this browser.";
+    }
+  }
+
+  async function loadConnect() {
+    let data = {};
+    try {
+      const r = await api("/api/status?public=1");
+      data = await r.json();
+    } catch (err) {
+      data = {};
+    }
+    const url = data.mcp_endpoint || "";
+    const local = data.mcp_endpoint_local || "";
+    $("connectUrl").value = url;
+    $("connectUrlLocal").value = local;
+
+    const pub = data.public_health;
+    const loc = data.mcp_health;
+    const okW = tOr("connect_ok", "ok");
+    const downW = tOr("connect_down", "unreachable");
+    const offW = tOr("connect_off", "off");
+
+    if (!data.public_url) {
+      $("connectPublic").value = offW;
+    } else if (pub && pub.ok) {
+      const tools = (pub.data && pub.data.tools) || "?";
+      $("connectPublic").value = okW + " (" + tools + " tools)";
+    } else {
+      $("connectPublic").value = downW + (pub && pub.error ? ": " + pub.error : "");
+    }
+    $("connectLocal").value = loc && loc.ok ? okW : downW;
+
+    const setState = (id, good) => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.toggle("state-ok", good);
+      el.classList.toggle("state-err", !good);
+    };
+    setState("connectPublic", !!(data.public_url && pub && pub.ok));
+    setState("connectLocal", !!(loc && loc.ok));
+
+    $("connectCopyBtn").disabled = !url;
+    $("connectCopyLocalBtn").disabled = !local;
+    $("connectCopyNote").textContent = url ? "" : tOr("connect_no_url", "No public URL yet: the tunnel is off or has not been started.");
+  }
+
+  function bindConnectTab() {
+    const copyBtn = $("connectCopyBtn");
+    if (!copyBtn) return;
+    copyBtn.addEventListener("click", () => copyText($("connectUrl").value, "connect_copied"));
+    $("connectCopyLocalBtn").addEventListener("click", () => copyText($("connectUrlLocal").value, "connect_copied"));
+    $("connectRefreshBtn").addEventListener("click", loadConnect);
+  }
+
+  bindConnectTab();
 
   function renderTabHeader(name) {
     const t = window.I18N ? window.I18N.t : null;
@@ -851,11 +1087,12 @@
     if (name === "approvals") loadApprovals();
     if (name === "tools") loadTools();
     if (name === "mcpext") loadMcpExternal();
+    if (name === "connect") loadConnect();
     if (name === "security") loadSecurityTab();
     if (name === "gallery") { loadShots(); loadJobs(); loadRecentCommands(); }
     if (name === "prompts") { loadPrompts(); loadMemory(); }
     if (name === "tasks") loadTasks();
-    if (name === "settings") loadConfig();
+    if (name === "settings") { loadConfig(); loadPlatform(); }
     if (name === "audit") loadAudit();
     if (name === "logs") loadSysLog();
   }
@@ -1086,6 +1323,23 @@
   $("refreshCmdsBtn").addEventListener("click", loadRecentCommands);
   $("refreshTasksBtn").addEventListener("click", loadTasks);
   $("refreshMcpExtBtn").addEventListener("click", loadMcpExternal);
+
+  $("capsRefreshBtn").addEventListener("click", loadPlatform);
+  document.querySelectorAll("[data-svc]").forEach((btn) =>
+    btn.addEventListener("click", () => runService(btn.dataset.svc))
+  );
+  $("autostartToggleBtn").addEventListener("click", async () => {
+    const next = !autostartEnabled;
+    const r = await api("/api/autostart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: next }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) showToast(`Autostart failed: ${d.error || r.status}`);
+    else showToast(`Autostart ${d.enabled ? "ENABLED" : "DISABLED"}.`);
+    await loadPlatform();
+  });
 
   $("mcpExtForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
